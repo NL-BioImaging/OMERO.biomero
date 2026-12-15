@@ -1461,6 +1461,7 @@ const SettingsForm = () => {
           </div>}>
             <Button minimal small icon="help" aria-label="About the Slurm queue load" />
           </Tooltip>
+          <DocumentationLink {...ADMIN_HELP.gpu} />
         </div>
         <H6>Batch Processing Limits</H6>
         <div className="bp5-form-group">

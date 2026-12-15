@@ -8,6 +8,13 @@ import useSlurmQueueLoad from "../useSlurmQueueLoad";
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+// The server sends an ISO timestamp; show it as local time, or as sent if the
+// browser cannot parse it.
+const formatCheckedAt = (checkedAt) => {
+  const date = new Date(checkedAt);
+  return Number.isNaN(date.getTime()) ? String(checkedAt) : date.toLocaleTimeString();
+};
+
 /**
  * Summarise one partition's load (a PartitionLoad from BIOMERO core).
  *
@@ -59,7 +66,7 @@ const SlurmQueueIndicator = () => {
       </Tooltip>
     );
   }
-  const note = error ? `${error} Showing the load of ${queueLoad.checked_at}.` : "";
+  const note = error ? `${error} Showing the load of ${formatCheckedAt(queueLoad.checked_at)}.` : "";
   return (
     <div className="flex items-center space-x-2" role="group" aria-label="Slurm queue load">
       {queueLoad.cpu && <QueueLoadTag label="CPU" load={queueLoad.cpu} unit="cpus" note={note} />}

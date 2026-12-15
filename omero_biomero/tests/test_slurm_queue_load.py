@@ -225,6 +225,24 @@ class SlurmQueueLoadTests(TestCase):
         self.assertNotIn("secret-host", json.dumps(data))
         self.assertIsNone(av._queue_load_cache.get(av.QUEUE_LOAD_LOCK_KEY))
 
+    def test_a_successful_read_becomes_the_last_known_load(self):
+        conn, _ = self._conn(
+            _Process(json.dumps({"cpu": CPU_LOAD, "gpu": GPU_LOAD})))
+
+        data = self._get(conn)
+
+        self.assertEqual(av._queue_load_cache.get(av.QUEUE_LOAD_STALE_KEY), data)
+
+    def test_a_failed_read_keeps_the_last_known_load(self):
+        last_known = {"enabled": True, "available": True, "cpu": CPU_LOAD,
+                      "gpu": None, "checked_at": "earlier"}
+        av._queue_load_cache.set(av.QUEUE_LOAD_STALE_KEY, last_known, None)
+        conn, _ = self._conn(_Process("not json"))
+
+        self.assertFalse(self._get(conn)["available"])
+        self.assertEqual(
+            av._queue_load_cache.get(av.QUEUE_LOAD_STALE_KEY), last_known)
+
     def test_concurrent_request_gets_last_known_load_while_another_reads(self):
         last_known = {"enabled": True, "available": True, "cpu": CPU_LOAD,
                       "gpu": None, "checked_at": "earlier"}

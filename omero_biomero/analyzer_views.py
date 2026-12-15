@@ -29,6 +29,9 @@ logger = logging.getLogger(__name__)
 QUEUE_LOAD_CACHE_SECONDS = 60
 QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS = 30
 QUEUE_LOAD_POLL_SECONDS = 0.5
+# Longer than the script timeout, which starts after the script lookup, so a
+# second request cannot start another run while the first one still waits.
+QUEUE_LOAD_LOCK_SECONDS = QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS + 15
 QUEUE_LOAD_CACHE_KEY = "slurm_queue_load"
 QUEUE_LOAD_STALE_KEY = f"{QUEUE_LOAD_CACHE_KEY}:stale"
 QUEUE_LOAD_LOCK_KEY = f"{QUEUE_LOAD_CACHE_KEY}:lock"
@@ -65,9 +68,7 @@ def original_pixel_comparison_default(workflow_name):
 def get_roi_script_capability(script_service, scripts=None):
     """Ask OMERO whether the optional Labels2Rois script is installed."""
     scripts = scripts if scripts is not None else script_service.getScripts()
-    matches = [script for script in scripts
-               if unwrap(script.getName()) == constants.LABELS_TO_ROIS_SCRIPT]
-    if not matches:
+    if find_script_by_name(scripts, constants.LABELS_TO_ROIS_SCRIPT) is None:
         return {
             "available": False,
             "reason": "The Labels2Rois utility script is not installed.",
@@ -205,11 +206,7 @@ def run_workflow_script(request, conn=None, **kwargs):
 
         # Find the workflow script by name
         scripts = svc.getScripts()
-        script = None
-        for s in scripts:
-            if unwrap(s.getName()) == script_name:
-                script = s
-                break
+        script = find_script_by_name(scripts, script_name)
 
         if not script:
             return JsonResponse(
@@ -888,13 +885,21 @@ def get_slurm_status(request, conn=None, **kwargs):
     return JsonResponse(status)
 
 
-def find_script_by_name(scripts, script_name):
-    """Return the OMERO script with this file name, or None."""
+def find_script_by_name(scripts: list, script_name: str):
+    """Return the OMERO script with this file name, or None.
+
+    Args:
+        scripts (list): OMERO script files, as ``getScripts()`` returns them.
+        script_name (str): The file name, such as a ``constants`` script name.
+
+    Returns:
+        The matching script, or None.
+    """
     return next((script for script in scripts
                  if unwrap(script.getName()) == script_name), None)
 
 
-def slurm_queue_load_enabled():
+def slurm_queue_load_enabled() -> bool:
     """Return the administrator-managed UI policy; missing or empty stays off."""
     try:
         config = SlurmClient.load_config()
@@ -902,21 +907,24 @@ def slurm_queue_load_enabled():
         return bool(value.strip()) and config.getboolean(
             "UI", "show_slurm_queue_load")
     except Exception as exc:
-        logger.warning("Could not read the Slurm queue load policy: %s", exc)
+        logger.warning(f"Could not read the Slurm queue load policy: {exc}")
         return False
 
 
-def queue_load_unavailable(reason):
+def queue_load_unavailable(reason: str) -> dict:
     """Response body for a queue load that could not be read."""
     return {"enabled": True, "available": False, "reason": reason}
 
 
-def run_queue_load_script(conn):
+def run_queue_load_script(conn) -> dict:
     """Run the queue load script and return its parsed per-resource load.
 
     The script reads the queue on the worker, which has the SSH access to
     Slurm that OMERO.web lacks. Waits at most
     QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS.
+
+    Args:
+        conn (omero.gateway.BlitzGateway): The requesting user's connection.
 
     Returns:
         dict: The response body: the CPU and GPU load, or why it is missing.
@@ -949,8 +957,15 @@ def run_queue_load_script(conn):
         constants.queue_load.OUTPUT)))
 
 
-def parse_queue_load_output(output):
-    """Turn the script's JSON output into the response body."""
+def parse_queue_load_output(output: str) -> dict:
+    """Turn the script's JSON output into the response body.
+
+    Args:
+        output (str): The script's ``queue_load.OUTPUT``, or None.
+
+    Returns:
+        dict: The CPU and GPU load, or why it could not be read.
+    """
     try:
         loads = json.loads(output)
         resources = (constants.queue_load.CPU, constants.queue_load.GPU)
@@ -963,20 +978,23 @@ def parse_queue_load_output(output):
     return {
         "enabled": True,
         "available": True,
-        "checked_at": datetime.datetime.now().isoformat(),
+        "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         **{name: loads.get(name) for name in resources},
     }
 
 
-def refresh_queue_load(conn):
+def refresh_queue_load(conn) -> dict:
     """Read the queue load once for all waiting requests of this process.
+
+    Args:
+        conn (omero.gateway.BlitzGateway): The requesting user's connection.
 
     Returns:
         dict: The fresh load; while another request reads it, the last known
             load, or a "checking" answer before the first one.
     """
     if not _queue_load_cache.add(
-            QUEUE_LOAD_LOCK_KEY, True, QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS):
+            QUEUE_LOAD_LOCK_KEY, True, QUEUE_LOAD_LOCK_SECONDS):
         logger.debug("Queue load is being read by another request")
         return _queue_load_cache.get(QUEUE_LOAD_STALE_KEY) or {
             **queue_load_unavailable("Checking the Slurm queue."),
@@ -1012,9 +1030,11 @@ def get_slurm_queue_load(request, conn=None, **kwargs):
         logger.debug("Slurm queue load is disabled in [UI]")
         return JsonResponse({"enabled": False})
     queue_load = _queue_load_cache.get(QUEUE_LOAD_CACHE_KEY)
-    if queue_load is None:
-        queue_load = refresh_queue_load(conn)
-    return JsonResponse(queue_load)
+    if queue_load is not None:
+        logger.debug("Serving the cached Slurm queue load")
+        return JsonResponse(queue_load)
+    logger.debug("No cached Slurm queue load; reading it")
+    return JsonResponse(refresh_queue_load(conn))
 
 
 @login_required()

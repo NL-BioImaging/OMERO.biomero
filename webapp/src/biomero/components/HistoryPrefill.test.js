@@ -29,3 +29,18 @@ test("batch options preserve historical batch size, not just rounded job count",
     batchEnabled: true, batchSize: 6, batchCount: 2,
   }) }));
 });
+
+test.each([
+  ["dangerous jobs disabled", { allow_dangerous_jobs: "false" }, 10, 3],
+  ["a lower maximum", { max_batch_jobs: "20" }, 20, 2],
+])("batch options clamp a restored run above the limit (%s)", async (_, ui, batchCount, batchSize) => {
+  const updateState = jest.fn();
+  useAppContext.mockReturnValue({ updateState, state: {
+    formData: { IDs: Array.from({ length: 30 }, (_, i) => i + 1), batchEnabled: true, batchSize: 1 },
+    config: { UI: ui }, slurmStatus: "online",
+  } });
+  render(<InputOptions />);
+  await waitFor(() => expect(updateState).toHaveBeenLastCalledWith({ formData: expect.objectContaining({
+    batchEnabled: true, batchCount, batchSize,
+  }) }));
+});

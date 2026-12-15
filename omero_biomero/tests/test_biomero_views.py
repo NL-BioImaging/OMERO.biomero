@@ -141,7 +141,7 @@ class BiomeroViewTests(TestCase):
     def test_biomero_offers_member_groups_sorted_by_name(self):
         conn = self._fake_conn(is_admin=True)
         groups = []
-        for group_id, group_name in [(5, "lab b"), (3, "Lab A")]:
+        for group_id, group_name in [(5, "Lab B"), (3, "lab a")]:
             group = MagicMock()
             group.getId.return_value = group_id
             group.getName.return_value = group_name
@@ -160,7 +160,7 @@ class BiomeroViewTests(TestCase):
 
         self.assertEqual(
             ctx["member_of_groups"],
-            [{"id": 3, "name": "Lab A"}, {"id": 5, "name": "lab b"}],
+            [{"id": 3, "name": "lab a"}, {"id": 5, "name": "Lab B"}],
         )
 
     def test_biomero_missing_env_defaults(self):

@@ -40,6 +40,16 @@ test.each([
   expect(screen.getByRole("button", { current: "page" })).toHaveAccessibleName(navButton);
 });
 
+test("only the active app gets a filled primary navbar button", () => {
+  renderAt("/?tab=biomero");
+  const active = screen.getByRole("button", { name: "Analyze", exact: true });
+  const inactive = screen.getByRole("button", { name: "Import", exact: true });
+  expect(active).toHaveClass("bp5-intent-primary");
+  expect(active).not.toHaveClass("bp5-minimal");
+  expect(inactive).toHaveClass("bp5-minimal");
+  expect(inactive).not.toHaveClass("bp5-intent-primary");
+});
+
 test("an explicit tab skips the choice", () => {
   renderAt("/?tab=biomero");
   expect(screen.getByText("Analyzer test screen")).toBeInTheDocument();

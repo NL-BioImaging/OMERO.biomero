@@ -17,9 +17,9 @@ const tree = {
   "image-3207": { index: "image-3207", id: 3207, data: "cells.tif", category: "images", children: [] },
 };
 
-const renderPicker = ({ selection = [], ...props } = {}) => {
+const renderPicker = ({ selection = [], treeData = tree, ...props } = {}) => {
   const context = {
-    state: { omeroFileTreeData: tree, omeroFileTreeSelection: selection },
+    state: { omeroFileTreeData: treeData, omeroFileTreeSelection: selection },
     updateState: jest.fn(),
     toaster: { show: jest.fn() },
     loadOmeroTreeData: jest.fn(),
@@ -85,4 +85,56 @@ test("says nothing is selected before a dataset is clicked", () => {
 
   expect(screen.getByText("Nothing selected yet")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Use selection" })).toBeDisabled();
+});
+
+test("clicking a dataset adds it to the selection", () => {
+  const { updateState } = renderPicker({ selection: ["plate-9"] });
+
+  fireEvent.click(screen.getByRole("button", { name: "Dataset node" }));
+
+  expect(updateState).toHaveBeenCalledWith({ omeroFileTreeSelection: ["plate-9", "dataset-54"] });
+});
+
+test("clicking a selected dataset deselects it", () => {
+  const { updateState } = renderPicker({ selection: ["dataset-54", "plate-9"] });
+
+  fireEvent.click(screen.getByRole("button", { name: "Dataset node" }));
+
+  expect(updateState).toHaveBeenCalledWith({ omeroFileTreeSelection: ["plate-9"] });
+});
+
+test("an image click adds its dataset to an existing multi-selection", () => {
+  const { updateState } = renderPicker({ selectContainerOfImage: true, selection: ["plate-9"] });
+
+  fireEvent.click(screen.getByRole("button", { name: "Image node" }));
+
+  expect(updateState).toHaveBeenCalledWith({ omeroFileTreeSelection: ["plate-9", "dataset-54"] });
+});
+
+test("an image click never selects a container that is not allowed here", () => {
+  const screenTree = {
+    "screen-3": { index: "screen-3", id: 3, data: "Screen", category: "screens", children: ["image-3207"] },
+    "image-3207": tree["image-3207"],
+  };
+  const { updateState, toaster } = renderPicker({ selectContainerOfImage: true, treeData: screenTree });
+
+  fireEvent.click(screen.getByRole("button", { name: "Image node" }));
+
+  expect(updateState).not.toHaveBeenCalled();
+  expect(toaster.show).toHaveBeenCalledWith(expect.objectContaining({ intent: "warning" }));
+});
+
+test("an image linked to two datasets keeps the dataset that is already selected", () => {
+  const twoDatasets = {
+    "dataset-12": { index: "dataset-12", id: 12, data: "Raw", category: "datasets", children: ["image-3207"] },
+    ...tree,
+  };
+  const { updateState, toaster } = renderPicker({ selectContainerOfImage: true, treeData: twoDatasets, selection: ["dataset-54"] });
+
+  fireEvent.click(screen.getByRole("button", { name: "Image node" }));
+
+  expect(updateState).not.toHaveBeenCalled();
+  expect(toaster.show).toHaveBeenCalledWith(expect.objectContaining({
+    message: expect.stringContaining('"Workshop cells"'),
+  }));
 });

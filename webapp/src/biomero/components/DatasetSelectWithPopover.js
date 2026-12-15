@@ -11,6 +11,9 @@ import {
 import OmeroDataBrowser from "../../shared/components/OmeroDataBrowser";
 import { useAppContext } from "../../AppContext";
 
+// Label of the confirm button; instructions elsewhere refer to it by name.
+export const CONFIRM_SELECTION_LABEL = "Use selection";
+
 const DatasetSelectWithPopover = ({
   value,
   onChange,
@@ -30,7 +33,6 @@ const DatasetSelectWithPopover = ({
 }) => {
   const { state, updateState, toaster, loadOmeroTreeData, apiLoading } = useAppContext();
   const [isPopoverOpen, setPopoverOpen] = useState(false);
-  const [values, setValues] = useState([]);
   const getCategoryFromId = (id) => {
     if (!id) return undefined;
     if (id.startsWith("project-")) return "projects";
@@ -53,8 +55,9 @@ const DatasetSelectWithPopover = ({
 
   // Images are listed inside expanded datasets and plates. Find the allowed
   // container that lists this image so a click on it can select the container.
-  const findAllowedContainerOf = (imageId) =>
-    Object.values(state.omeroFileTreeData || {}).find(
+  // OMERO can link one image to several datasets: prefer one already selected.
+  const findAllowedContainerOf = (imageId) => {
+    const containers = Object.values(state.omeroFileTreeData || {}).filter(
       (node) =>
         node?.index &&
         !isDisallowed(node.index, node) &&
@@ -62,6 +65,11 @@ const DatasetSelectWithPopover = ({
           (child) => (typeof child === "string" ? child : child?.index) === imageId
         )
     );
+    const selectedContainer = containers.find((node) =>
+      state.omeroFileTreeSelection.includes(node.index)
+    );
+    return selectedContainer || containers[0];
+  };
 
   const selectContainer = (container) => {
     const alreadySelected = state.omeroFileTreeSelection.includes(container.index);
@@ -76,7 +84,7 @@ const DatasetSelectWithPopover = ({
     toaster?.show({
       intent: "primary",
       icon: "info-sign",
-      message: `Selected ${containerType} "${container.data}". Confirm with Use selection, then choose single images in the image list.`,
+      message: `Selected ${containerType} "${container.data}". Confirm with ${CONFIRM_SELECTION_LABEL}, then choose single images in the image list.`,
     });
   };
 
@@ -95,43 +103,17 @@ const DatasetSelectWithPopover = ({
     }
 
     if (isDisallowed(nodeId, treeNode)) {
-      let message;
-      
-      // Helper function to get suggested alternatives based on allowedCategories
-      const getSuggestedText = () => {
-        const suggestions = [];
-        if (allowedCategories.includes("datasets")) suggestions.push("dataset");
-        if (allowedCategories.includes("plates")) suggestions.push("plate"); 
-        if (allowedCategories.includes("screens")) suggestions.push("screen");
-        
-        if (suggestions.length === 0) return "an allowed item";
-        if (suggestions.length === 1) return suggestions[0];
-        if (suggestions.length === 2) return `${suggestions[0]} or ${suggestions[1]}`;
-        return suggestions.slice(0, -1).join(", ") + `, or ${suggestions[suggestions.length - 1]}`;
-      };
-      
-      if (category === "projects") {
-        message = `Projects cannot be selected. Select a ${getSuggestedText()}.`;
-      } else if (category === "datasets") {
-        message = `Datasets cannot be selected for this output. Select a ${getSuggestedText()}.`;
-      } else if (category === "screens") {
-        message = allowedCategories.includes("plates")
-          ? "Screens cannot be selected directly. Expand and select a plate."
-          : `Screens cannot be selected for this output. Select or create a ${getSuggestedText()}.`;
-      } else if (category === "plates") {
-        message = allowedCategories.includes("plates")
-          ? "Plate selection currently disabled."
-          : `Plates cannot be selected for this output. Select a ${getSuggestedText()}.`;
-      } else if (category === "images") {
-        message = `Single images cannot be selected here. Select the ${getSuggestedText()} that contains them.`;
-      } else if (category === "orphaned") {
-        message = `Orphaned images container cannot be selected. Choose a ${getSuggestedText()}.`;
-      } else {
-        message = "This item cannot be selected here.";
-      }
-      toaster?.show({ intent: "warning", icon: "warning-sign", message });
+      toaster?.show({
+        intent: "warning",
+        icon: "warning-sign",
+        message: disallowedSelectionMessage(category),
+      });
       return;
     }
+    toggleSelection(nodeId);
+  };
+
+  const toggleSelection = (nodeId) => {
     let updatedSelection;
     if (state.omeroFileTreeSelection.includes(nodeId)) {
       // Remove the node if it was already selected
@@ -149,8 +131,46 @@ const DatasetSelectWithPopover = ({
     updateState({ omeroFileTreeSelection: updatedSelection }); // update selector
   };
 
+  // Suggested alternatives based on allowedCategories, e.g. "dataset or plate"
+  const allowedItemsText = () => {
+    const suggestions = [];
+    if (allowedCategories.includes("datasets")) suggestions.push("dataset");
+    if (allowedCategories.includes("plates")) suggestions.push("plate");
+    if (allowedCategories.includes("screens")) suggestions.push("screen");
+
+    if (suggestions.length === 0) return "an allowed item";
+    if (suggestions.length === 1) return suggestions[0];
+    if (suggestions.length === 2) return `${suggestions[0]} or ${suggestions[1]}`;
+    return suggestions.slice(0, -1).join(", ") + `, or ${suggestions[suggestions.length - 1]}`;
+  };
+
+  const disallowedSelectionMessage = (category) => {
+    if (category === "projects") {
+      return `Projects cannot be selected. Select a ${allowedItemsText()}.`;
+    }
+    if (category === "datasets") {
+      return `Datasets cannot be selected for this output. Select a ${allowedItemsText()}.`;
+    }
+    if (category === "screens") {
+      return allowedCategories.includes("plates")
+        ? "Screens cannot be selected directly. Expand and select a plate."
+        : `Screens cannot be selected for this output. Select or create a ${allowedItemsText()}.`;
+    }
+    if (category === "plates") {
+      return allowedCategories.includes("plates")
+        ? "Plate selection currently disabled."
+        : `Plates cannot be selected for this output. Select a ${allowedItemsText()}.`;
+    }
+    if (category === "images") {
+      return `Single images cannot be selected here. Select the ${allowedItemsText()} that contains them.`;
+    }
+    if (category === "orphaned") {
+      return `Orphaned images container cannot be selected. Choose a ${allowedItemsText()}.`;
+    }
+    return "This item cannot be selected here.";
+  };
+
   const handleManualInputChange = (updatedValues) => {
-    setValues(updatedValues); // Update local state
     onChange(updatedValues, "manual"); // Pass the full array to the parent
   };
 
@@ -282,7 +302,7 @@ const DatasetSelectWithPopover = ({
                     >
                       <Button
                         icon="send-message"
-                        text="Use selection"
+                        text={CONFIRM_SELECTION_LABEL}
                         onClick={handleSelectFolder}
                         intent={containsInvalid ? "warning" : "primary"}
                         disabled={!hasValidItems}

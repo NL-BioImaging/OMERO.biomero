@@ -19,13 +19,13 @@ import {
   SpinnerSize,
   NonIdealState,
 } from "@blueprintjs/core";
-import DatasetSelectWithPopover from "./DatasetSelectWithPopover";
+import DatasetSelectWithPopover, { CONFIRM_SELECTION_LABEL } from "./DatasetSelectWithPopover";
 import { useAppContext } from "../../AppContext";
 import { WorkflowStepIntro } from "./HistoryFeedback";
 import { workflowImages, reconcileImageSelection } from "./workflowImageCache";
 
 const DATASET_SELECTION_HINT =
-  "Click a dataset or plate to select it, then press Use selection. " +
+  `Click a dataset or plate to select it, then press ${CONFIRM_SELECTION_LABEL}. ` +
   "Its images appear below the picker, where you can switch off single images.";
 const NO_IMAGES_IN_SELECTION = "The selected datasets or plates contain no images.";
 

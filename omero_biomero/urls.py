@@ -69,6 +69,11 @@ urlpatterns = [
         name="analyzer_slurm_status",
     ),
     path(
+        "api/analyzer/slurm/queue/",
+        analyzer_views.get_slurm_queue_load,  # GET: CPU/GPU queue load
+        name="analyzer_slurm_queue_load",
+    ),
+    path(
         "api/analyzer/attachments/",
         analyzer_views.get_attachments,  # GET: browse OMERO file annotations
         name="analyzer_attachments",

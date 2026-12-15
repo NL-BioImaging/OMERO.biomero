@@ -52,7 +52,10 @@ setup(
     install_requires=[
         "omero-web>=5.31.0,<6",
         "pyjwt>=2.12.1,<3",
-        "biomero>=2.9.0,<3",
+        # TEMPORARY: the queue load names are in an unreleased biomero
+        # (NL-BioImaging/biomero#164). Restore "biomero>=<release>,<3" before
+        # this PR leaves draft.
+        "biomero @ git+https://github.com/NL-BioImaging/biomero@feat/slurm-queue-load",
         "biomero-schema>=0.3.0,<0.4",
         "configupdater>=3.2,<4",
         "sqlalchemy>=2,<3",

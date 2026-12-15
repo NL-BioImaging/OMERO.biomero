@@ -3,7 +3,9 @@ import json
 import logging
 import os
 import re
+import time
 from django.core.cache import cache
+from django.core.cache.backends.locmem import LocMemCache
 
 
 from biomero import SlurmClient
@@ -19,6 +21,18 @@ from biomero.detached import detached_mode_enabled
 from .utils import parse_bool_env
 
 logger = logging.getLogger(__name__)
+
+# OMERO.web's default Django cache is a no-op (DummyCache), so the Slurm queue
+# load is kept in this process's memory instead: each OMERO.web worker runs the
+# queue load script at most once per QUEUE_LOAD_CACHE_SECONDS, however many
+# users look at it.
+QUEUE_LOAD_CACHE_SECONDS = 60
+QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS = 30
+QUEUE_LOAD_POLL_SECONDS = 0.5
+QUEUE_LOAD_CACHE_KEY = "slurm_queue_load"
+QUEUE_LOAD_STALE_KEY = f"{QUEUE_LOAD_CACHE_KEY}:stale"
+QUEUE_LOAD_LOCK_KEY = f"{QUEUE_LOAD_CACHE_KEY}:lock"
+_queue_load_cache = LocMemCache("omero_biomero_slurm_queue_load", {})
 
 
 def plate_label_preview_allowed():
@@ -767,11 +781,7 @@ def get_slurm_status(request, conn=None, **kwargs):
         # Find the script by name (same approach as run_workflow_script)
         scripts = scriptService.getScripts()
         roi_capability = get_roi_script_capability(scriptService, scripts)
-        script = None
-        for s in scripts:
-            if unwrap(s.getName()) == script_name:
-                script = s
-                break
+        script = find_script_by_name(scripts, script_name)
 
         if not script:
             error_msg = f"SLURM script '{script_name}' not found on server"
@@ -876,6 +886,135 @@ def get_slurm_status(request, conn=None, **kwargs):
     status.setdefault(
         "capabilities", {"roi_postprocessing": roi_capability})
     return JsonResponse(status)
+
+
+def find_script_by_name(scripts, script_name):
+    """Return the OMERO script with this file name, or None."""
+    return next((script for script in scripts
+                 if unwrap(script.getName()) == script_name), None)
+
+
+def slurm_queue_load_enabled():
+    """Return the administrator-managed UI policy; missing or empty stays off."""
+    try:
+        config = SlurmClient.load_config()
+        value = config.get("UI", "show_slurm_queue_load", fallback="")
+        return bool(value.strip()) and config.getboolean(
+            "UI", "show_slurm_queue_load")
+    except Exception as exc:
+        logger.warning("Could not read the Slurm queue load policy: %s", exc)
+        return False
+
+
+def queue_load_unavailable(reason):
+    """Response body for a queue load that could not be read."""
+    return {"enabled": True, "available": False, "reason": reason}
+
+
+def run_queue_load_script(conn):
+    """Run the queue load script and return its parsed per-resource load.
+
+    The script reads the queue on the worker, which has the SSH access to
+    Slurm that OMERO.web lacks. Waits at most
+    QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS.
+
+    Returns:
+        dict: The response body: the CPU and GPU load, or why it is missing.
+    """
+    script_service = conn.getScriptService()
+    script = find_script_by_name(
+        script_service.getScripts(), constants.QUEUE_LOAD_SCRIPT)
+    if script is None:
+        logger.warning(
+            f"Slurm queue load is enabled but {constants.QUEUE_LOAD_SCRIPT} "
+            "is not installed")
+        return queue_load_unavailable(
+            "The Slurm queue load script is not installed.")
+    logger.info(f"Running {constants.QUEUE_LOAD_SCRIPT} for the queue load")
+    process = script_service.runScript(int(unwrap(script.id)), {}, None)
+    try:
+        deadline = time.monotonic() + QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS
+        while process.poll() is None:
+            if time.monotonic() > deadline:
+                logger.warning(
+                    f"{constants.QUEUE_LOAD_SCRIPT} did not finish within "
+                    f"{QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS} s")
+                return queue_load_unavailable(
+                    "The Slurm queue did not answer in time.")
+            time.sleep(QUEUE_LOAD_POLL_SECONDS)
+        results = process.getResults(0)
+    finally:
+        process.close(False)
+    return parse_queue_load_output(unwrap(results.get(
+        constants.queue_load.OUTPUT)))
+
+
+def parse_queue_load_output(output):
+    """Turn the script's JSON output into the response body."""
+    try:
+        loads = json.loads(output)
+        resources = (constants.queue_load.CPU, constants.queue_load.GPU)
+        if not all(isinstance(loads.get(name), (dict, type(None)))
+                   for name in resources):
+            raise ValueError("unexpected queue load shape")
+    except (TypeError, ValueError, AttributeError) as exc:
+        logger.warning(f"Unreadable queue load output {output!r}: {exc}")
+        return queue_load_unavailable("The Slurm queue could not be read.")
+    return {
+        "enabled": True,
+        "available": True,
+        "checked_at": datetime.datetime.now().isoformat(),
+        **{name: loads.get(name) for name in resources},
+    }
+
+
+def refresh_queue_load(conn):
+    """Read the queue load once for all waiting requests of this process.
+
+    Returns:
+        dict: The fresh load; while another request reads it, the last known
+            load, or a "checking" answer before the first one.
+    """
+    if not _queue_load_cache.add(
+            QUEUE_LOAD_LOCK_KEY, True, QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS):
+        logger.debug("Queue load is being read by another request")
+        return _queue_load_cache.get(QUEUE_LOAD_STALE_KEY) or {
+            **queue_load_unavailable("Checking the Slurm queue."),
+            "checking": True,
+        }
+    try:
+        queue_load = run_queue_load_script(conn)
+    except Exception:
+        logger.exception("Could not read the Slurm queue load")
+        queue_load = queue_load_unavailable(
+            "The Slurm queue could not be read.")
+    finally:
+        _queue_load_cache.delete(QUEUE_LOAD_LOCK_KEY)
+    # Failures are cached too, so a missing script or broken cluster is not
+    # retried on every request.
+    _queue_load_cache.set(
+        QUEUE_LOAD_CACHE_KEY, queue_load, QUEUE_LOAD_CACHE_SECONDS)
+    if queue_load["available"]:
+        _queue_load_cache.set(QUEUE_LOAD_STALE_KEY, queue_load, None)
+    return queue_load
+
+
+@login_required()
+@require_http_methods(["GET"])
+def get_slurm_queue_load(request, conn=None, **kwargs):
+    """GET /api/analyzer/slurm/queue/ → how busy the CPU and GPU queues are.
+
+    Off unless ``[UI] show_slurm_queue_load`` is true. The load is the same
+    for every user and cached per OMERO.web process for
+    QUEUE_LOAD_CACHE_SECONDS.
+    """
+    if not slurm_queue_load_enabled():
+        logger.debug("Slurm queue load is disabled in [UI]")
+        return JsonResponse({"enabled": False})
+    queue_load = _queue_load_cache.get(QUEUE_LOAD_CACHE_KEY)
+    if queue_load is None:
+        queue_load = refresh_queue_load(conn)
+    return JsonResponse(queue_load)
 
 
 @login_required()

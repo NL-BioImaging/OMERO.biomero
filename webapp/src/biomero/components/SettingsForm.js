@@ -1443,6 +1443,25 @@ const SettingsForm = () => {
           </Tooltip>
           <DocumentationLink {...ADMIN_HELP.platePreview} />
         </div>
+        <H6>Slurm Queue Load</H6>
+        <div className="flex items-center gap-1 mb-2">
+          <Switch
+            className="mb-0"
+            checked={settingsForm.UI?.show_slurm_queue_load === "true"}
+            label="Show users how busy the CPU and GPU queues are"
+            onChange={(e) =>
+              handleInputChange("UI.show_slurm_queue_load", e.target.checked ? "true" : "false")
+            }
+          />
+          <Tooltip content={<div className="max-w-sm">
+            Shows free CPUs and GPU nodes and the number of waiting jobs next to the
+            Slurm status, for the default partition and the GPU partition (Partition
+            &amp; GPU Fallback). Needs the Slurm Queue Load script. Each OMERO.web
+            process runs it at most once a minute while users have BIOMERO open.
+          </div>}>
+            <Button minimal small icon="help" aria-label="About the Slurm queue load" />
+          </Tooltip>
+        </div>
         <H6>Batch Processing Limits</H6>
         <div className="bp5-form-group">
           <div className="bp5-form-content">

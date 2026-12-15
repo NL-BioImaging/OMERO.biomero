@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
-import { ProgressBar, Spinner, Icon, Tooltip, Intent, Button } from "@blueprintjs/core";
+import { ProgressBar, Icon, Tooltip, Intent, Button } from "@blueprintjs/core";
 import { fetchSlurmStatus } from "../../apiService";
 import { useAppContext } from "../../AppContext";
+import SlurmQueueIndicator from "./SlurmQueueIndicator";
 
 const SlurmStatusIndicator = ({ onTabChange, onWorkflowError }) => {
   const { updateState } = useAppContext();
@@ -141,6 +142,8 @@ const SlurmStatusIndicator = ({ onTabChange, onWorkflowError }) => {
           </div>
         </div>
       </Tooltip>
+
+      <SlurmQueueIndicator />
     </div>
   );
 };

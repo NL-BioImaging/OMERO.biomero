@@ -148,6 +148,9 @@ export const fetchSlurmStatus = async () => {
   return apiRequest(urls.api_slurm_status, "GET");
 };
 
+export const fetchSlurmQueueLoad = (signal) =>
+  apiRequest(getDjangoConstants().urls.api_slurm_queue_load, "GET", null, { signal });
+
 /**
  * Fetch OMERO file annotations (attachments) accessible to the current user.
  * @param {string[]} formats - Optional list of file extensions to filter by (e.g. ["csv", "parquet"])

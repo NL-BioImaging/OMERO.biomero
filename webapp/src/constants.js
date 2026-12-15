@@ -60,6 +60,7 @@ export const getDjangoConstants = () => {
     workflow_history: "/omero_biomero/api/analyzer/history/",
     get_workflows: "/omero_biomero/api/analyzer/scripts/",
     api_slurm_status: "/omero_biomero/api/analyzer/slurm/status/",
+    api_slurm_queue_load: "/omero_biomero/api/analyzer/slurm/queue/",
     api_attachments: "/omero_biomero/api/analyzer/attachments/",
     api_object_annotations: "/omero_biomero/api/analyzer/object-annotations/",
     data_analysis: WEBCLIENT.URLS.DATA_ANALYSIS,

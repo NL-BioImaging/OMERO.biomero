@@ -263,6 +263,17 @@ test('the helper image and tool version are not settings', async () => {
   expect(screen.queryByLabelText('Shallower tool version')).not.toBeInTheDocument();
 });
 
+test('the Slurm queue load is off when missing and saves true when switched on', async () => {
+  renderShallower(false);
+  const toggle = await screen.findByLabelText('Show users how busy the CPU and GPU queues are');
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+  await waitFor(() => expect(useAppContext().saveConfigData).toHaveBeenCalledWith(
+    expect.objectContaining({ UI: expect.objectContaining({ show_slurm_queue_load: 'true' }) }),
+    expect.anything()));
+});
+
 test('honours saved remote opt-out', async () => {
   renderShallower(true, { remote_shallow_zarr: 'false' });
   expect(await screen.findByLabelText('Remote shallowing')).not.toBeChecked();

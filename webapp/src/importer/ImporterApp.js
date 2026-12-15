@@ -6,6 +6,9 @@ import OmeroDataBrowser from "../shared/components/OmeroDataBrowser";
 import GroupSelect from "../shared/components/GroupSelect";
 import AdminPanel from "./components/AdminPanel";
 import ResumableUploader from "./components/ResumableUploader";
+import DestinationOwnerSelect, {
+  useDestinationOwner,
+} from "./components/DestinationOwnerSelect";
 import {
   Tabs,
   Tab,
@@ -190,11 +193,35 @@ const ImporterApp = () => {
   ] = useState(null);
   const [lastSelectedIndex, setLastSelectedIndex] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const {
+    ownerId: destinationOwnerId,
+    setOwnerId: setDestinationOwnerId,
+    ownerOptions: destinationOwnerOptions,
+    membersError: destinationMembersError,
+  } = useDestinationOwner(state.user.active_group_id, state.user.USER?.id);
 
   const handleRefresh = async () => {
-    await loadOmeroTreeData();
+    await loadOmeroTreeData(destinationOwnerId);
     setRefreshKey((prev) => prev + 1);
   };
+
+  // A destination chosen under the previous owner may no longer be listed,
+  // so clear it and redraw the tree collapsed.
+  const handleDestinationOwnerChange = (ownerId) => {
+    setDestinationOwnerId(ownerId);
+    updateState({ omeroFileTreeSelection: [] });
+    setSelectedOmeroTarget(null);
+    setRefreshKey((prev) => prev + 1);
+  };
+
+  const renderDestinationOwnerSelect = () => (
+    <DestinationOwnerSelect
+      options={destinationOwnerOptions}
+      ownerId={destinationOwnerId}
+      onChange={handleDestinationOwnerChange}
+      membersError={destinationMembersError}
+    />
+  );
 
   const openCreateContainerOverlay = (isOpen, type) => {
     setIsNewContainerOverlayOpen(isOpen);
@@ -621,7 +648,13 @@ const ImporterApp = () => {
   );
 
   useEffect(() => {
-    loadOmeroTreeData();
+    loadOmeroTreeData(destinationOwnerId);
+    // loadOmeroTreeData is recreated on every render; reload only when the
+    // owner filter changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [destinationOwnerId]);
+
+  useEffect(() => {
     loadFolderData();
     loadGroups();
     loadGroupMappings();
@@ -658,7 +691,7 @@ const ImporterApp = () => {
       targetContainerType
     )
       .then(() => {
-        loadOmeroTreeData();
+        loadOmeroTreeData(destinationOwnerId);
         setNewContainerName("");
         setContainerDescription("");
       })
@@ -756,9 +789,11 @@ const ImporterApp = () => {
               />
             </Tooltip>
           </div>
+          {renderDestinationOwnerSelect()}
           {state.omeroFileTreeData && (
             <div className="mt-4 max-h-[calc(100vh-450px)] overflow-auto">
               <OmeroDataBrowser
+                key={refreshKey}
                 onSelectCallback={(nodeData, coords, e, deselect = false) =>
                   handleFileTreeSelection(
                     nodeData,
@@ -882,6 +917,7 @@ const ImporterApp = () => {
                 />
               </Tooltip>
             </div>
+            {renderDestinationOwnerSelect()}
             {state.omeroFileTreeData && (
               <div className="mt-4 max-h-[calc(100vh-450px)] overflow-auto">
                 <OmeroDataBrowser

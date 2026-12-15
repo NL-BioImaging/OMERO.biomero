@@ -30,6 +30,10 @@ export const refreshDashboard = async (endpoint, signal) => {
   return data;
 };
 
+// The experimenter ID the webclient tree uses for "All members".
+export const ALL_OWNERS = -1;
+const GROUP_MEMBERS_PAGE_LIMIT = 500;
+
 // General API request function
 export const apiRequest = async (
   endpoint,
@@ -68,11 +72,15 @@ export const fetchWorkflowHistoryOutputs = (id, cursor, signal) =>
   apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/outputs/`,
     "GET", null, { params: { cursor }, signal });
 
-export const fetchomeroFileTreeData = async () => {
+// Pass an owner's experimenter ID to list only their top-level containers, or
+// ALL_OWNERS for every member's. Without one, the tree follows the user
+// selected in the webclient.
+export const fetchomeroFileTreeData = async (ownerId) => {
   const { user, urls } = getDjangoConstants();
+  const experimenterId = ownerId ?? user.active_user.id;
   const params = {
-    id: user.active_user.id,
-    experimenter_id: user.active_user.id,
+    id: experimenterId,
+    experimenter_id: experimenterId,
     page: 0,
     group: user.active_group_id,
     _: new Date().getTime(),
@@ -102,6 +110,18 @@ export const fetchFolderData = (itemId = null, isFolder = true) => {
     _: new Date().getTime(),
   };
   return apiRequest(urls.api_get_folder_contents, "GET", null, { params });
+};
+
+// Lists the members of an OMERO group through the OMERO JSON API. Ask for the
+// most members OMERO.web returns in one page (its default API_MAX_LIMIT), so
+// large groups are listed completely.
+export const fetchGroupMembers = async (groupId, signal) => {
+  const { urls } = getDjangoConstants();
+  const membersUrl = `${urls.api_base}m/experimentergroups/${encodeURIComponent(groupId)}/experimenters/`;
+  return apiRequest(membersUrl, "GET", null, {
+    params: { limit: GROUP_MEMBERS_PAGE_LIMIT },
+    signal,
+  });
 };
 
 export const fetchGroups = async () => {

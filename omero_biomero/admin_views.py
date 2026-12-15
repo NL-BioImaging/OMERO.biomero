@@ -11,7 +11,12 @@ from django.http import JsonResponse, HttpResponseBadRequest
 from django.views.decorators.http import require_http_methods
 from omeroweb.webclient.decorators import login_required
 from .settings import CONFIG_FILE_PATH
-from .config_validation import ConfigValidationError, validate_ini_sections
+from .config_validation import (
+    UI_ALLOW_DANGEROUS_JOBS,
+    UI_MAX_BATCH_JOBS,
+    ConfigValidationError,
+    validate_ini_sections,
+)
 from .utils import load_json_object
 
 logger = logging.getLogger(__name__)
@@ -23,8 +28,8 @@ logger = logging.getLogger(__name__)
 # admin-only.
 USER_VISIBLE_UPLOADER_KEYS = ("enabled", "upload_to_group_folder", "chunk_size")
 USER_VISIBLE_UI_KEYS = (
-    "max_batch_jobs",
-    "allow_dangerous_jobs",
+    UI_MAX_BATCH_JOBS,
+    UI_ALLOW_DANGEROUS_JOBS,
     "plate_workflows",
     "zarr_workflows",
     "dual_mode_workflows",
@@ -33,7 +38,7 @@ USER_VISIBLE_UI_KEYS = (
 )
 
 
-def _load_ini_config():
+def _load_ini_config() -> configparser.ConfigParser:
     """Load the BIOMERO INI configuration the way BIOMERO itself does."""
     # Use BIOMERO's public loader so reads and writes follow the same
     # layered or authoritative-file policy.
@@ -93,8 +98,8 @@ def admin_config(request, conn=None, **kwargs):
         try:
             if not conn.isAdmin():
                 logger.debug(
-                    "Serving only the user-visible settings to non-admin user %s",
-                    conn.getUser().getId(),
+                    "Serving only the user-visible settings to non-admin user "
+                    f"{conn.getUser().getId()}"
                 )
                 user_config = _user_visible_config(
                     load_json_object(CONFIG_FILE_PATH), _load_ini_config()

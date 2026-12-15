@@ -308,7 +308,9 @@ class AnalyzerViewsTests(TestCase):
             ({"max_batch_jobs": "20"}, 20),
             ({"allow_dangerous_jobs": "true"}, 100),
             ({"allow_dangerous_jobs": "false"}, 10),
-            ({"max_batch_jobs": "50", "allow_dangerous_jobs": " False "}, 10),
+            ({"max_batch_jobs": "50", "allow_dangerous_jobs": "false"}, 10),
+            # The web form switches dangerous jobs off only for exactly "false".
+            ({"allow_dangerous_jobs": "False"}, 100),
             ({"max_batch_jobs": "5", "allow_dangerous_jobs": "false"}, 5),
             ({"max_batch_jobs": "many"}, 10),
         ]
@@ -342,11 +344,16 @@ class AnalyzerViewsTests(TestCase):
         request = SimpleNamespace(method="POST", session=Session(), body=json.dumps({
             "workflow_name": "wfA", "params": params}).encode())
         with patch("omero_biomero.analyzer_views.prepare_workflow_parameters",
-                   return_value=params), patch(
+                   return_value=params) as prepare, patch(
                 "omero_biomero.analyzer_views.original_pixel_comparison_default",
                 return_value=False), patch(
                 "omero_biomero.analyzer_views.batch_job_limit", return_value=limit):
-            return _raw("run_workflow_script")(request, conn=conn), svc
+            response = _raw("run_workflow_script")(request, conn=conn)
+        # A rejected run must not reach the descriptor fetch or the script.
+        if response.status_code == 400:
+            prepare.assert_not_called()
+            svc.runScript.assert_not_called()
+        return response, svc
 
     def test_batched_run_over_the_admin_limit_is_rejected(self):
         # 21 images in batches of 2 is 11 jobs, one more than the limit.

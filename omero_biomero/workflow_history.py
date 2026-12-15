@@ -1,6 +1,8 @@
-"""Read-only history and translation into the existing workflow dialog format."""
+"""Workflow run history, its translation into the existing workflow dialog
+format, and cancel requests for running workflows."""
 from contextlib import contextmanager
 from datetime import timezone
+import json
 import logging
 import os
 import re
@@ -9,14 +11,34 @@ from uuid import UUID
 from biomero import SlurmClient, WorkflowTracker
 from biomero.constants import workflow as wf, results, transfer, workflow_batched, slurm_env
 from biomero.database import WorkflowProgressView
-from django.http import JsonResponse
+from biomero.eventsourcing import WorkflowRun
+from django.http import HttpRequest, JsonResponse
 from django.urls import reverse, NoReverseMatch
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_GET, require_POST
 from eventsourcing.application import AggregateNotFoundError
 from omeroweb.webclient.decorators import login_required
 from sqlalchemy import select, or_, cast, String, func
 
 logger = logging.getLogger(__name__)
+
+# Longest reason a user may add to a cancel request (the same limit as the
+# SLURM_Cancel_Workflow.py script); the run is failed with this reason.
+MAX_CANCEL_REASON_LENGTH = 200
+# Outcomes of a cancel request, returned as "outcome" with these HTTP statuses.
+CANCEL_REQUESTED = "requested"
+CANCEL_ALREADY_REQUESTED = "already_requested"
+CANCEL_RUN_FINISHED = "finished"
+CANCEL_OUTCOME_STATUS = {
+    CANCEL_REQUESTED: 202,
+    CANCEL_ALREADY_REQUESTED: 200,
+    CANCEL_RUN_FINISHED: 409,
+}
+CANCEL_OUTCOME_MESSAGES = {
+    CANCEL_REQUESTED: ("Cancel requested. The run stops at its next step "
+                       "and its Slurm jobs are cancelled."),
+    CANCEL_ALREADY_REQUESTED: "Cancel was already requested for this run.",
+    CANCEL_RUN_FINISHED: "This run already finished; there is nothing to cancel.",
+}
 
 
 def _utc_timestamp(value):
@@ -32,6 +54,8 @@ class HistoryConfigurationError(ValueError):
 @contextmanager
 def history_tracker():
     # No SSH connection, analytics runner, projection rebuild or table creation.
+    # Saving through it only appends events (a cancel request); the worker's
+    # projections pick them up from the event store.
     configs = SlurmClient.load_config()
     # NL-BIOMERO web already receives the shared tracking database under the
     # importer setting. Prefer an explicitly configured workflow database.
@@ -389,8 +413,9 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
                 config['status'] = db.execute(select(table.c.status).where(
                     table.c.workflow_id == run.id, table.c.user == run.user,
                     table.c.group == run.group)).scalar_one_or_none() or 'UNKNOWN'
+            # The status views do not show a pending cancel yet; expose the fact.
+            config['cancel_requested'] = run.cancel_requested
             config['ended'] = None
-            from biomero.eventsourcing import WorkflowRun
             for stored in tracker.recorder.select_events(run.id, desc=True):
                 event = tracker.mapper.to_domain_event(stored)
                 if isinstance(event, (WorkflowRun.WorkflowCompleted, WorkflowRun.WorkflowFailed)):
@@ -453,3 +478,119 @@ def workflow_history_list(request, conn=None, **kwargs):
     except Exception:
         logger.exception('Could not list workflow history')
         return JsonResponse({'error': 'Workflow history is unavailable.'}, status=503)
+
+
+def requested_cancel_reason(request: HttpRequest) -> str:
+    """Read the optional reason from the body of a cancel request.
+
+    Args:
+        request (HttpRequest): The request; its body is empty or a JSON object
+            with an optional ``reason`` string.
+
+    Returns:
+        str: The reason without surrounding whitespace, or an empty string.
+
+    Raises:
+        ValueError: If the body is not a JSON object, or the reason is not a
+            string of at most ``MAX_CANCEL_REASON_LENGTH`` characters.
+    """
+    if not request.body:
+        return ""
+    data = json.loads(request.body)
+    if not isinstance(data, dict):
+        raise ValueError("The request body must be a JSON object")
+    reason = data.get("reason") or ""
+    if not isinstance(reason, str) or len(reason) > MAX_CANCEL_REASON_LENGTH:
+        raise ValueError("The reason must be a short text")
+    return reason.strip()
+
+
+def may_cancel(run: WorkflowRun, conn) -> bool:
+    """Whether the current OMERO user may cancel the run.
+
+    Args:
+        run (WorkflowRun): The run to cancel.
+        conn (BlitzGateway): The connection of the current user.
+
+    Returns:
+        bool: True for the run's owner and for OMERO administrators.
+    """
+    is_owner = run.user == conn.getEventContext().userId
+    return is_owner or conn.isAdmin()
+
+
+def record_cancel_request(tracker: WorkflowTracker, run: WorkflowRun,
+                          reason: str) -> str:
+    """Record a cancel request, unless the run finished or has one already.
+
+    Args:
+        tracker (WorkflowTracker): The tracker holding the run.
+        run (WorkflowRun): The run to cancel, as just read from the tracker.
+        reason (str): Why, recorded with the request.
+
+    Returns:
+        str: ``CANCEL_REQUESTED``, ``CANCEL_ALREADY_REQUESTED`` or
+            ``CANCEL_RUN_FINISHED``.
+    """
+    if run.finished:
+        logger.info(f"Workflow {run.id} already finished; no cancel recorded")
+        return CANCEL_RUN_FINISHED
+    if run.cancel_requested:
+        logger.info(f"Cancel of workflow {run.id} was already requested")
+        return CANCEL_ALREADY_REQUESTED
+    tracker.request_workflow_cancel(run.id, reason)
+    logger.info(f"Requested cancel of workflow {run.id}: {reason}")
+    return CANCEL_REQUESTED
+
+
+@login_required()
+@require_POST
+def workflow_history_cancel(request, workflow_id, conn=None, **kwargs):
+    """Ask a running workflow to stop and cancel its Slurm jobs.
+
+    Only the run's owner or an OMERO administrator may cancel it. Whoever
+    executes the run (inline script or detached supervisor) stops at its next
+    step. Asking again changes nothing.
+
+    Args:
+        request (HttpRequest): POST request; the optional JSON body
+            ``{"reason": "..."}`` is recorded with the user's name.
+        workflow_id (UUID): The run to cancel.
+        conn (BlitzGateway): The connection of the current user.
+
+    Returns:
+        JsonResponse: 202 when the cancel was recorded, 200 when it was
+            already requested, 409 when the run already finished (each with
+            ``workflow_id``, ``outcome``, ``cancel_requested`` and
+            ``message``), or an ``error`` with 400, 403, 404 or 503.
+    """
+    try:
+        reason = requested_cancel_reason(request)
+    except ValueError:
+        return JsonResponse({"error": "The reason must be a text of at most "
+                             f"{MAX_CANCEL_REASON_LENGTH} characters."}, status=400)
+    username = conn.getUser().getName()
+    recorded_reason = f"Cancelled by {username}" + (f": {reason}" if reason else "")
+    try:
+        with history_tracker() as tracker:
+            run = tracker.repository.get(UUID(str(workflow_id)))
+            if not isinstance(run, WorkflowRun):
+                logger.info(f"Cancel refused: {workflow_id} is not a workflow run")
+                return JsonResponse({"error": "Run not found."}, status=404)
+            if not may_cancel(run, conn):
+                logger.warning(f"Cancel of workflow {run.id} refused for user "
+                               f"{username}: not the owner or an administrator")
+                return JsonResponse({"error": "Only the run's owner or an "
+                                     "administrator can cancel it."}, status=403)
+            outcome = record_cancel_request(tracker, run, recorded_reason)
+            # The run was read before a request recorded now.
+            cancel_requested = run.cancel_requested or outcome == CANCEL_REQUESTED
+            return JsonResponse({"workflow_id": str(run.id), "outcome": outcome,
+                                 "cancel_requested": cancel_requested,
+                                 "message": CANCEL_OUTCOME_MESSAGES[outcome]},
+                                status=CANCEL_OUTCOME_STATUS[outcome])
+    except AggregateNotFoundError:
+        return JsonResponse({"error": "Run not found."}, status=404)
+    except Exception:
+        logger.exception(f"Could not request cancel of workflow {workflow_id}")
+        return JsonResponse({"error": "Cancelling workflows is unavailable."}, status=503)

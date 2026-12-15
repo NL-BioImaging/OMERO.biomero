@@ -21,6 +21,34 @@ from .utils import parse_bool_env
 logger = logging.getLogger(__name__)
 
 
+# Built-in batch limits, matching the web form when [UI] does not set them.
+DEFAULT_MAX_BATCH_JOBS = 100
+SAFE_MAX_BATCH_JOBS = 10
+
+
+def batch_job_limit():
+    """Return the most parallel jobs the administrator allows per batched run.
+
+    Mirrors the web form: max_batch_jobs (default 100) caps the jobs, and
+    allow_dangerous_jobs=false lowers the cap to the safe range of 10. An
+    unreadable or invalid setting falls back to the safe range.
+
+    Returns:
+        The maximum number of jobs one batched run may start.
+    """
+    try:
+        config = SlurmClient.load_config()
+        configured = config.get("UI", "max_batch_jobs", fallback="").strip()
+        limit = int(configured) if configured else DEFAULT_MAX_BATCH_JOBS
+        dangerous = config.get("UI", "allow_dangerous_jobs", fallback="")
+        if dangerous.strip().lower() == "false":
+            limit = min(limit, SAFE_MAX_BATCH_JOBS)
+        return limit
+    except Exception as exc:
+        logger.warning("Could not read the batch job limit: %s", exc)
+        return SAFE_MAX_BATCH_JOBS
+
+
 def plate_label_preview_allowed():
     """Return the administrator-managed UI policy; missing stays disabled."""
     try:
@@ -260,6 +288,22 @@ def run_workflow_script(request, conn=None, **kwargs):
         batch_enabled = params.get("batchEnabled", False)
         batch_count = params.get("batchCount", 1)
         batch_size = params.get("batchSize", len(input_ids) if input_ids else 1)
+        if batch_enabled:
+            if type(batch_size) is not int or batch_size < 1:
+                return JsonResponse(
+                    {"error": "batchSize must be a positive integer"}, status=400)
+            job_count = -(-len(input_ids) // batch_size)
+            max_jobs = batch_job_limit()
+            if job_count > max_jobs:
+                logger.info(
+                    "Rejected %s batch jobs for workflow %s by %s; limit is %s",
+                    job_count, workflow_name, username, max_jobs)
+                return JsonResponse({
+                    "error": (
+                        f"This run would start {job_count} parallel jobs; "
+                        f"the administrator allows at most {max_jobs}."
+                    )
+                }, status=400)
 
         # This optional view is meaningful only for a Plate result imported to
         # a Screen. SLURM_Run_Workflow applies the importer/shallow feature

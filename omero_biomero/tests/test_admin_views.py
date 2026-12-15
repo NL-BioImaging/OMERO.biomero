@@ -78,11 +78,14 @@ class AdminConfigTests(TestCase):
     def tearDown(self):  # cleanup
         shutil.rmtree(self._tmpdir, ignore_errors=True)
 
-    def _get_as_non_admin(self, json_config_path):
+    def _get_as_non_admin(self, json_config_path, ini_text=""):
+        parser = configparser.ConfigParser(allow_no_value=True)
+        parser.read_string(ini_text)
+
         class StubSlurm:
             @classmethod
             def load_config(cls):
-                raise AssertionError("non-admins must not read the INI config")
+                return parser
 
         with patch("omero_biomero.admin_views.SlurmClient", StubSlurm), patch(
             "omero_biomero.admin_views.CONFIG_FILE_PATH", str(json_config_path)
@@ -92,9 +95,10 @@ class AdminConfigTests(TestCase):
                 conn=_fake_conn(is_admin=False, user_id=7, username="alice"),
             )
 
-    def test_get_non_admin_receives_only_importer_settings(self):
-        # Regression for #95: the Upload tab and its settings come from this
-        # endpoint, so a 403 hid the tab from every non-admin user.
+    def test_get_non_admin_receives_only_user_visible_settings(self):
+        # Regression for #95 and #107: the Upload tab, the batch limits and
+        # the workflow modes come from this endpoint, so a 403 hid them from
+        # every non-admin user.
         json_config = self._tmpdir / "config.json"
         json_config.write_text(json.dumps({
             "UPLOADER": {
@@ -108,7 +112,18 @@ class AdminConfigTests(TestCase):
             "group_mappings": {"3": {"folder": "Project A"}},
         }))
 
-        resp = self._get_as_non_admin(json_config)
+        ini_text = (
+            "[UI]\nmax_batch_jobs = 20\nallow_dangerous_jobs = false\n"
+            'plate_workflows = ["p"]\nzarr_workflows = ["z"]\n'
+            'dual_mode_workflows = ["d"]\nzarr_v3_workflows = ["v3"]\n'
+            "allow_plate_label_preview = true\n"
+            'original_pixels_not_required_workflows = ["o"]\n'
+            "[SLURM]\nhost = slurm.example.org\n"
+            "slurm_script_repo = https://github.com/example/scripts\n"
+            "[SSH]\nkey = /home/omero/.ssh/id\n"
+        )
+
+        resp = self._get_as_non_admin(json_config, ini_text)
 
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(json.loads(resp.content), {"config": {
@@ -118,6 +133,15 @@ class AdminConfigTests(TestCase):
                 "chunk_size": 20,
             },
             "PREPROCESSING_EXTENSION_MAP": {".lif": "dataset_leica_uuid"},
+            "UI": {
+                "max_batch_jobs": "20",
+                "allow_dangerous_jobs": "false",
+                "plate_workflows": '["p"]',
+                "zarr_workflows": '["z"]',
+                "dual_mode_workflows": '["d"]',
+                "zarr_v3_workflows": '["v3"]',
+                "allow_plate_label_preview": "true",
+            },
         }})
 
     def test_get_non_admin_without_usable_json_config_receives_empty_config(self):

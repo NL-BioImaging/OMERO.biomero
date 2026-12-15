@@ -597,12 +597,19 @@ class WorkflowCancelRequestTests(SimpleTestCase):
     """Requests refused before the event store is opened, and the route."""
 
     def test_invalid_cancel_reason_is_rejected_before_database_access(self):
-        for body in ("not json", json.dumps(["reason"]), json.dumps({"reason": 5}),
-                     json.dumps({"reason": "x" * (history.MAX_CANCEL_REASON_LENGTH + 1)})):
+        not_an_object = "The request body must be empty or a JSON object."
+        bad_reason = (f"The reason must be a text of at most "
+                      f"{history.MAX_CANCEL_REASON_LENGTH} characters.")
+        for body, error in [
+            ("not json", not_an_object),
+            (json.dumps(["reason"]), not_an_object),
+            (json.dumps({"reason": 5}), bad_reason),
+            (json.dumps({"reason": "x" * (history.MAX_CANCEL_REASON_LENGTH + 1)}), bad_reason),
+        ]:
             with self.subTest(body=body[:20]):
                 with patch.object(history, "history_tracker") as factory:
-                    status, _ = cancel(uuid4(), requester(), body)
-                self.assertEqual(status, 400)
+                    status, response = cancel(uuid4(), requester(), body)
+                self.assertEqual((status, response), (400, {"error": error}))
                 factory.assert_not_called()
 
     def test_cancel_requires_post(self):

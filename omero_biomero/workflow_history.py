@@ -34,8 +34,12 @@ CANCEL_OUTCOME_STATUS = {
     CANCEL_RUN_FINISHED: 409,
 }
 CANCEL_OUTCOME_MESSAGES = {
+    # SLURM_Run_Workflow_Batched.py does not check for a cancel when it runs
+    # inline; its batches, each a workflow run of their own, do.
     CANCEL_REQUESTED: ("Cancel requested. The run stops at its next step "
-                       "and its Slurm jobs are cancelled."),
+                       "and its Slurm jobs are cancelled. A batched run that "
+                       "runs inline (not detached) does not stop; cancel its "
+                       "batches instead."),
     CANCEL_ALREADY_REQUESTED: "Cancel was already requested for this run.",
     CANCEL_RUN_FINISHED: "This run already finished; there is nothing to cancel.",
 }
@@ -54,8 +58,8 @@ class HistoryConfigurationError(ValueError):
 @contextmanager
 def history_tracker():
     # No SSH connection, analytics runner, projection rebuild or table creation.
-    # Saving through it only appends events (a cancel request); the worker's
-    # projections pick them up from the event store.
+    # Saving through it only appends events: a cancel request is read from the
+    # run's events by whoever executes the run.
     configs = SlurmClient.load_config()
     # NL-BIOMERO web already receives the shared tracking database under the
     # importer setting. Prefer an explicitly configured workflow database.
@@ -496,12 +500,16 @@ def requested_cancel_reason(request: HttpRequest) -> str:
     """
     if not request.body:
         return ""
-    data = json.loads(request.body)
+    try:
+        data = json.loads(request.body)
+    except ValueError:
+        data = None
     if not isinstance(data, dict):
-        raise ValueError("The request body must be a JSON object")
+        raise ValueError("The request body must be empty or a JSON object.")
     reason = data.get("reason") or ""
     if not isinstance(reason, str) or len(reason) > MAX_CANCEL_REASON_LENGTH:
-        raise ValueError("The reason must be a short text")
+        raise ValueError("The reason must be a text of at most "
+                         f"{MAX_CANCEL_REASON_LENGTH} characters.")
     return reason.strip()
 
 
@@ -566,16 +574,16 @@ def workflow_history_cancel(request, workflow_id, conn=None, **kwargs):
     """
     try:
         reason = requested_cancel_reason(request)
-    except ValueError:
-        return JsonResponse({"error": "The reason must be a text of at most "
-                             f"{MAX_CANCEL_REASON_LENGTH} characters."}, status=400)
+    except ValueError as error:
+        logger.debug(f"Cancel of workflow {workflow_id} refused: {error}")
+        return JsonResponse({"error": str(error)}, status=400)
     username = conn.getUser().getName()
     recorded_reason = f"Cancelled by {username}" + (f": {reason}" if reason else "")
     try:
         with history_tracker() as tracker:
             run = tracker.repository.get(UUID(str(workflow_id)))
             if not isinstance(run, WorkflowRun):
-                logger.info(f"Cancel refused: {workflow_id} is not a workflow run")
+                logger.debug(f"Cancel refused: {workflow_id} is not a workflow run")
                 return JsonResponse({"error": "Run not found."}, status=404)
             if not may_cancel(run, conn):
                 logger.warning(f"Cancel of workflow {run.id} refused for user "
@@ -590,6 +598,7 @@ def workflow_history_cancel(request, workflow_id, conn=None, **kwargs):
                                  "message": CANCEL_OUTCOME_MESSAGES[outcome]},
                                 status=CANCEL_OUTCOME_STATUS[outcome])
     except AggregateNotFoundError:
+        logger.debug(f"Cancel refused: workflow {workflow_id} does not exist")
         return JsonResponse({"error": "Run not found."}, status=404)
     except Exception:
         logger.exception(f"Could not request cancel of workflow {workflow_id}")

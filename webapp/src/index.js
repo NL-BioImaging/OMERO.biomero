@@ -16,7 +16,8 @@ import { AppProvider } from "./AppContext";
 import BiomeroApp from "./biomero/BiomeroApp";
 import ImporterApp from "./importer/ImporterApp";
 import DataAnalysisApp from "./data-analysis/DataAnalysisApp";
-import { resolveAppName } from "./appRouting";
+import { enabledAppNames, resolveAppName } from "./appRouting";
+import TaskChoice, { APP_TASKS } from "./TaskChoice";
 import {
   Navbar,
   NavbarGroup,
@@ -70,6 +71,19 @@ c-64 60 -112 93 -271 188 -375 222 -525 400 -604 719 -18 72 -22 117 -22 257
   </div>
 );
 
+// The active app gets a filled primary button so the current area stays obvious.
+const AppButton = ({ task, active, onClick }) => (
+  <Button
+    className={`focus:ring-0 focus:ring-offset-0 ${active ? "font-bold" : ""}`}
+    minimal={!active}
+    intent={active ? "primary" : "none"}
+    icon={task.icon}
+    text={task.label}
+    aria-current={active ? "page" : undefined}
+    onClick={onClick}
+  />
+);
+
 export const AppRouter = () => {
   const [searchParams] = useSearchParams();
   const WEBCLIENT = window.WEBCLIENT;
@@ -82,11 +96,13 @@ export const AppRouter = () => {
     setAnalysisDirty(false);
     navigate(`?tab=${tab}`);
   });
-  const appName = resolveAppName(searchParams.get("tab"), {
+  const enabledUi = {
     importer_enabled: IMPORTER_ENABLED,
     analyzer_enabled: ANALYZER_ENABLED,
     data_analysis_enabled: DATA_ANALYSIS_ENABLED,
-  });
+  };
+  const enabledApps = enabledAppNames(enabledUi);
+  const appName = resolveAppName(searchParams.get("tab"), enabledUi);
 
   return (
     <BlueprintTheme theme={theme}>
@@ -97,45 +113,14 @@ export const AppRouter = () => {
             <BiomeroIcon />
             <NavbarHeading>BIOMERO</NavbarHeading>
             <NavbarDivider />
-            {IMPORTER_ENABLED && (
-              <Button
-                className={`bp5-minimal focus:ring-0 focus:ring-offset-0 ${
-                  appName === "import"
-                    ? "bp5-intent-primary font-bold shadow-md"
-                    : ""
-                }`}
-                icon="cloud-upload"
-                text="Import"
-                onClick={() => appName !== "import" && navigateTo("import")}
-                outlined={appName === "import"}
+            {enabledApps.map((name) => (
+              <AppButton
+                key={name}
+                task={APP_TASKS[name]}
+                active={appName === name}
+                onClick={() => appName !== name && navigateTo(name)}
               />
-            )}
-            {ANALYZER_ENABLED && (
-              <Button
-                className={`bp5-minimal focus:ring-0 focus:ring-offset-0 ${
-                  appName === "biomero"
-                    ? "bp5-intent-primary font-bold shadow-md"
-                    : ""
-                }`}
-                icon="data-sync"
-                text="Analyze"
-                onClick={() => appName !== "biomero" && navigateTo("biomero")}
-                outlined={appName === "biomero"}
-              />
-            )}
-            {DATA_ANALYSIS_ENABLED && (
-              <Button
-                className={`bp5-minimal focus:ring-0 focus:ring-offset-0 ${
-                  appName === "data-analysis"
-                    ? "bp5-intent-primary font-bold shadow-md"
-                    : ""
-                }`}
-                icon="applications"
-                text="Data Analysis"
-                onClick={() => appName !== "data-analysis" && navigateTo("data-analysis")}
-                outlined={appName === "data-analysis"}
-              />
-            )}
+            ))}
           </NavbarGroup>
           <NavbarGroup align={Alignment.RIGHT}>
             <Button
@@ -151,7 +136,10 @@ export const AppRouter = () => {
           {appName === "import" && <ImporterApp />}
           {appName === "biomero" && <BiomeroApp />}
           {appName === "data-analysis" && <DataAnalysisApp theme={theme} onDirtyChange={setAnalysisDirty} />}
-          {!appName && <div className="p-6">No BIOMERO applications are enabled.</div>}
+          {!appName && enabledApps.length > 0 && (
+            <TaskChoice appNames={enabledApps} onChoose={navigateTo} />
+          )}
+          {enabledApps.length === 0 && <div className="p-6">No BIOMERO applications are enabled.</div>}
         </div>
       {navigationDialog}
     </AppProvider>

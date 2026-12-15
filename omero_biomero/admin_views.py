@@ -15,22 +15,52 @@ from .config_validation import ConfigValidationError, validate_ini_sections
 
 logger = logging.getLogger(__name__)
 
+# The importer screen needs these settings for every user who may import:
+# the Upload tab, its destination and chunk size, and the conversion warning.
+# The rest of the configuration stays admin-only.
+USER_VISIBLE_UPLOADER_KEYS = ("enabled", "upload_to_group_folder", "chunk_size")
+
+
+def _read_json_config():
+    """Return the JSON configuration (biomero-config.json), or {} if unreadable."""
+    if not os.path.exists(CONFIG_FILE_PATH):
+        return {}
+    try:
+        with open(CONFIG_FILE_PATH, "r") as f:
+            return json.load(f)
+    except Exception as e:
+        logger.error(f"Error reading JSON config: {str(e)}")
+        return {}
+
+
+def _user_visible_config(json_config):
+    """Select the settings from json_config that any user may read."""
+    config = {}
+    if not isinstance(json_config, dict):
+        return config
+    uploader = json_config.get("UPLOADER")
+    if isinstance(uploader, dict):
+        config["UPLOADER"] = {
+            key: uploader[key] for key in USER_VISIBLE_UPLOADER_KEYS if key in uploader
+        }
+    extension_map = json_config.get("PREPROCESSING_EXTENSION_MAP")
+    if isinstance(extension_map, dict):
+        config["PREPROCESSING_EXTENSION_MAP"] = extension_map
+    return config
+
 
 @login_required()
 @require_http_methods(["GET", "POST"])
 def admin_config(request, conn=None, **kwargs):
     """
-    Read the biomero config
+    Read the biomero config. Admins get the full configuration; other users
+    get only the settings the importer screen needs. Saving is admin-only.
     """
     if request.method == "GET":
         try:
-            current_user = conn.getUser()
-            username = current_user.getName()
-            user_id = current_user.getId()
-            is_admin = conn.isAdmin()
-            if not is_admin:
-                logger.error(f"Unauthorized request for user {user_id}:{username}")
-                return JsonResponse({"error": "Unauthorized request"}, status=403)
+            if not conn.isAdmin():
+                user_config = _user_visible_config(_read_json_config())
+                return JsonResponse({"config": user_config})
             # Use BIOMERO's public loader so reads and writes follow the same
             # layered or authoritative-file policy. Legacy [MODELS] remains a
             # lower-priority alias for [WORKFLOWS].
@@ -56,14 +86,7 @@ def admin_config(request, conn=None, **kwargs):
             if workflows:
                 config_dict["WORKFLOWS"] = workflows
 
-            # Load the JSON configuration file (biomero-config.json)
-            json_config = {}
-            if os.path.exists(CONFIG_FILE_PATH):
-                try:
-                    with open(CONFIG_FILE_PATH, "r") as f:
-                        json_config = json.load(f)
-                except Exception as e:
-                    logger.error(f"Error reading JSON config: {str(e)}")
+            json_config = _read_json_config()
 
             # Merge JSON config into config_dict
             # Note: JSON config allows nested dicts, while INI is flat (section -> key/value)

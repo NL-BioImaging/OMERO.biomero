@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useAppContext } from "../AppContext";
 import ImporterApp from "./ImporterApp";
 
@@ -41,13 +41,14 @@ const renderImporter = () => {
 };
 
 // Click every "new container" button of the visible panel, left to right, and
-// return the container type each one opens the create dialog for.
-const containerTypesInButtonOrder = () =>
-  // eslint-disable-next-line testing-library/no-node-access -- The icon buttons have no accessible name to query by.
-  Array.from(screen.getByRole("tabpanel").querySelectorAll('[data-icon="folder-new"]')).map((button) => {
-    fireEvent.click(button);
-    return screen.getByTestId("new-container-type").textContent;
-  });
+// return its accessible name and the container type it opens the create dialog for.
+const containerButtonsInOrder = () =>
+  within(screen.getByRole("tabpanel"))
+    .getAllByRole("button", { name: /^Create new / })
+    .map((button) => {
+      fireEvent.click(button);
+      return [button.getAttribute("aria-label"), screen.getByTestId("new-container-type").textContent];
+    });
 
 beforeEach(() => {
   document.body.innerHTML = '<div id="root" data-metabase-url="" data-is-admin="false"></div>';
@@ -57,5 +58,9 @@ beforeEach(() => {
 test.each(["Import", "Upload"])("%s panel offers new project, dataset, screen in that order", (tab) => {
   renderImporter();
   fireEvent.click(screen.getByRole("tab", { name: tab }));
-  expect(containerTypesInButtonOrder()).toEqual(["project", "dataset", "screen"]);
+  expect(containerButtonsInOrder()).toEqual([
+    ["Create new project", "project"],
+    ["Create new dataset", "dataset"],
+    ["Create new screen", "screen"],
+  ]);
 });

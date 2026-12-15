@@ -122,6 +122,36 @@ const MonitorPanel = ({
   );
 };
 
+// New-container buttons in OMERO's hierarchy order: a project holds datasets.
+const NEW_CONTAINER_BUTTONS = [
+  { type: "project", color: "#76899e" },
+  { type: "dataset", color: "#99b882" },
+  { type: "screen", color: "#393939" },
+];
+
+const NewContainerButtons = ({ onCreate }) =>
+  NEW_CONTAINER_BUTTONS.map(({ type, color }) => {
+    const label = `Create new ${type}`;
+    return (
+      <Tooltip
+        key={type}
+        content={label}
+        placement="bottom"
+        usePortal={false}
+        className="text-md"
+      >
+        <Button
+          minimal
+          small
+          aria-label={label}
+          icon={<Icon icon="folder-new" color={color} size={20} />}
+          onClick={() => onCreate(type)}
+          className="ml-1"
+        />
+      </Tooltip>
+    );
+  });
+
 const ImporterApp = () => {
   const {
     state,
@@ -703,58 +733,9 @@ const ImporterApp = () => {
             <h1 className="text-base font-bold p-0 m-0">
               1. Select destination in OMERO
             </h1>
-            <Tooltip
-              content="Create new project"
-              placement="bottom"
-              usePortal={false}
-              className="text-md"
-            >
-              <Icon
-                icon="folder-new"
-                onClick={() => {
-                  openCreateContainerOverlay(true, "project");
-                }}
-                disabled={false}
-                color="#76899e"
-                className="cursor-pointer ml-3"
-                size={20}
-              />
-            </Tooltip>
-            <Tooltip
-              content="Create new dataset"
-              placement="bottom"
-              usePortal={false}
-              className="text-md"
-            >
-              <Icon
-                icon="folder-new"
-                onClick={() => {
-                  openCreateContainerOverlay(true, "dataset");
-                }}
-                disabled={false}
-                tooltip="Create new dataset"
-                color="#99b882"
-                className="cursor-pointer ml-3"
-                size={20}
-              />
-            </Tooltip>
-            <Tooltip
-              content="Create new screen"
-              placement="bottom"
-              usePortal={false}
-              className="text-md"
-            >
-              <Icon
-                icon="folder-new"
-                onClick={() => {
-                  openCreateContainerOverlay(true, "screen");
-                }}
-                disabled={false}
-                color="#393939"
-                className="cursor-pointer ml-3"
-                size={20}
-              />
-            </Tooltip>
+            <NewContainerButtons
+              onCreate={(type) => openCreateContainerOverlay(true, type)}
+            />
           </div>
           {state.omeroFileTreeData && (
             <div className="mt-4 max-h-[calc(100vh-450px)] overflow-auto">
@@ -814,58 +795,9 @@ const ImporterApp = () => {
               <h1 className="text-base font-bold p-0 m-0">
                 {omeroFileTreeTitle}
               </h1>
-              <Tooltip
-                content="Create new project"
-                placement="bottom"
-                usePortal={false}
-                className="text-md"
-              >
-                <Icon
-                  icon="folder-new"
-                  onClick={() => {
-                    openCreateContainerOverlay(true, "project");
-                  }}
-                  disabled={false}
-                  color="#76899e"
-                  className="cursor-pointer ml-3"
-                  size={20}
-                />
-              </Tooltip>
-              <Tooltip
-                content="Create new dataset"
-                placement="bottom"
-                usePortal={false}
-                className="text-md"
-              >
-                <Icon
-                  icon="folder-new"
-                  onClick={() => {
-                    openCreateContainerOverlay(true, "dataset");
-                  }}
-                  disabled={false}
-                  tooltip="Create new dataset"
-                  color="#99b882"
-                  className="cursor-pointer ml-3"
-                  size={20}
-                />
-              </Tooltip>
-              <Tooltip
-                content="Create new screen"
-                placement="bottom"
-                usePortal={false}
-                className="text-md"
-              >
-                <Icon
-                  icon="folder-new"
-                  onClick={() => {
-                    openCreateContainerOverlay(true, "screen");
-                  }}
-                  disabled={false}
-                  color="#393939"
-                  className="cursor-pointer ml-3"
-                  size={20}
-                />
-              </Tooltip>
+              <NewContainerButtons
+                onCreate={(type) => openCreateContainerOverlay(true, type)}
+              />
               <Tooltip
                 content="Refresh file tree"
                 placement="bottom"

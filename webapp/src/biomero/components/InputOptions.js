@@ -182,7 +182,7 @@ const InputOptions = ({ itemLabel = "images" }) => {
                       setUnlockDangerousJobs(unlock);
                       // Reset to safe value when locking
                       if (!unlock && selectedJobCount > 10) {
-                        setSelectedJobCount(10);
+                        handleJobCountChange(10);
                       }
                     }}
                     label={

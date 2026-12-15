@@ -1,5 +1,5 @@
 import React from "react";
-import { render, waitFor } from "@testing-library/react";
+import { render, waitFor, screen, fireEvent } from "@testing-library/react";
 import WorkflowForm from "./WorkflowForm";
 import InputOptions from "./InputOptions";
 import { useAppContext } from "../../AppContext";
@@ -42,5 +42,20 @@ test.each([
   render(<InputOptions />);
   await waitFor(() => expect(updateState).toHaveBeenLastCalledWith({ formData: expect.objectContaining({
     batchEnabled: true, batchCount, batchSize,
+  }) }));
+});
+
+test("locking dangerous jobs again drops a restored batch size above 10 jobs", async () => {
+  const updateState = jest.fn();
+  useAppContext.mockReturnValue({ updateState, state: {
+    formData: { IDs: Array.from({ length: 30 }, (_, i) => i + 1), batchEnabled: true, batchSize: 1 },
+    config: {}, slurmStatus: "online",
+  } });
+  render(<InputOptions />);
+  const dangerous = screen.getByRole("checkbox", { name: /Allow >10 jobs/ });
+  fireEvent.click(dangerous);
+  fireEvent.click(dangerous);
+  await waitFor(() => expect(updateState).toHaveBeenLastCalledWith({ formData: expect.objectContaining({
+    batchEnabled: true, batchCount: 10, batchSize: 3,
   }) }));
 });

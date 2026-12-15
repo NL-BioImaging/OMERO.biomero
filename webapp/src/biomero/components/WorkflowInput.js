@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, useTransition } from "react";
 import {
-  Callout,
   DialogBody,
   H6,
   InputGroup,
@@ -20,7 +19,6 @@ import {
   SpinnerSize,
   NonIdealState,
 } from "@blueprintjs/core";
-import { fetchPlateImages } from "../../apiService";
 import DatasetSelectWithPopover from "./DatasetSelectWithPopover";
 import { useAppContext } from "../../AppContext";
 import { WorkflowStepIntro } from "./HistoryFeedback";

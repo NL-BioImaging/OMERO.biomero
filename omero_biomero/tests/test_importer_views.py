@@ -391,6 +391,31 @@ class ImporterViewsTests(TestCase):
         payload["upload"]["group"] = "bad"
         self.assertEqual(self._post_import(payload).status_code, 403)
 
+    def test_import_selected_accepts_exactly_the_offered_groups(self):
+        """The groups the BIOMERO page offers are the groups import accepts.
+
+        Regression for an administrator, whom the webclient shows every
+        group: a group outside their memberships is neither offered nor
+        accepted.
+        """
+        from omero_biomero.utils import get_member_groups
+
+        admin_conn = self._fake_conn(["grp1", "grp2"], admin=True)
+        offered_names = [group["name"] for group in get_member_groups(admin_conn)]
+        self.assertEqual(offered_names, ["grp1", "grp2"])
+        for group_name in offered_names + ["not-a-member"]:
+            payload = {
+                "upload": {
+                    "selectedLocal": ["file1.txt"],
+                    "selectedOmero": [("datasets", 9)],
+                    "group": group_name,
+                }
+            }
+            expected_status = 200 if group_name in offered_names else 403
+            with self.subTest(group=group_name):
+                response = self._post_import(payload, conn=admin_conn)
+                self.assertEqual(response.status_code, expected_status)
+
     def test_import_selected_creates_orders_no_preprocessing(self):
         setattr(self.mod, "PREPROCESSING_EXTENSION_MAP", {})  # type: ignore[attr-defined]
         created = []

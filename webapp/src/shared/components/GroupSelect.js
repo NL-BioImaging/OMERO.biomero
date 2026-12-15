@@ -1,30 +1,15 @@
-import React from "react";
 import { Button, MenuItem } from "@blueprintjs/core";
 import { Select } from "@blueprintjs/select";
 import { useAppContext } from "../../AppContext";
 
-const GroupSelect = () => {
+// Switches the active OMERO group. Pass `groups` to offer a subset of the
+// webclient's group list, which for an administrator holds every group.
+const GroupSelect = ({ groups }) => {
   const { state } = useAppContext();
-  const options = state.user.groups;
-
-  // Initialize selectedOption based on the active_group_id
-  const [selectedOption, setSelectedOption] = React.useState(() => {
-    return state.user.groups.find(
-      (group) => group.id === state.user.active_group_id
-    );
-  });
-
-  React.useEffect(() => {
-    // Update selectedOption when active_group_id changes
-    const activeGroup = state.user.groups.find(
-      (group) => group.id === state.user.active_group_id
-    );
-    setSelectedOption(activeGroup);
-  }, [state.user.active_group_id, state.user.groups]);
-
-  const onSelect = (item) => {
-    return;
-  };
+  const options = groups || state.user.groups;
+  const selectedOption = options.find(
+    (group) => group.id === state.user.active_group_id
+  );
 
   const renderOption = (item, { handleClick, handleFocus, modifiers }) => {
     if (!modifiers.matchesPredicate) {
@@ -52,10 +37,6 @@ const GroupSelect = () => {
     const targetPath = hasTab ? currentPath : `${currentPath}${currentPath.includes("?") ? "&" : "?"}tab=import`;
     const redirect = `/webclient/active_group/?active_group=${item.id}&url=${encodeURIComponent(targetPath)}`;
     window.location.href = redirect;
-    if (onSelect) {
-      onSelect(item);
-      setSelectedOption(item);
-    }
   };
 
   const currentGroupName = selectedOption?.name || "Select an option...";

@@ -1,3 +1,7 @@
+// Copyright (c) 2026 the OMERO.biomero contributors.
+// Licensed under the GNU Affero General Public License v3.0 or later; see the
+// LICENSE file in the repository root.
+
 import { Button, Card, Elevation, H3, H4, Icon } from "@blueprintjs/core";
 
 const TaskCard = ({ app, onChoose }) => (

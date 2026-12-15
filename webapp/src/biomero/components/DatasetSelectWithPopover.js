@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   Button,
+  Callout,
   Popover,
   PopoverInteractionKind,
   Tooltip,
@@ -24,6 +25,8 @@ const DatasetSelectWithPopover = ({
   allowedCategories = ["datasets", "plates", "screens"], // default: allow most except projects
   tagProps = undefined, // optional: (value, index) => TagProps for per-tag styling
   onClear = null, // optional: called when user clicks the clear-all X button
+  selectionHint = "", // optional: short instruction shown above the tree
+  selectContainerOfImage = false, // optional: clicking an image selects its dataset/plate
 }) => {
   const { state, updateState, toaster, loadOmeroTreeData, apiLoading } = useAppContext();
   const [isPopoverOpen, setPopoverOpen] = useState(false);
@@ -34,6 +37,7 @@ const DatasetSelectWithPopover = ({
     if (id.startsWith("dataset-")) return "datasets";
     if (id.startsWith("screen-")) return "screens";
     if (id.startsWith("plate-")) return "plates";
+    if (id.startsWith("image-")) return "images";
     if (id === "orphaned") return "orphaned"; // treat orphaned like images container? disallow by default
     return undefined;
   };
@@ -47,11 +51,50 @@ const DatasetSelectWithPopover = ({
     return false;
   };
 
+  // Images are listed inside expanded datasets and plates. Find the allowed
+  // container that lists this image so a click on it can select the container.
+  const findAllowedContainerOf = (imageId) =>
+    Object.values(state.omeroFileTreeData || {}).find(
+      (node) =>
+        node?.index &&
+        !isDisallowed(node.index, node) &&
+        (node.children || []).some(
+          (child) => (typeof child === "string" ? child : child?.index) === imageId
+        )
+    );
+
+  const selectContainer = (container) => {
+    const alreadySelected = state.omeroFileTreeSelection.includes(container.index);
+    if (!alreadySelected) {
+      updateState({
+        omeroFileTreeSelection: multiSelect
+          ? [...state.omeroFileTreeSelection, container.index]
+          : [container.index],
+      });
+    }
+    const containerType = (container.category || "").replace(/s$/, "") || "container";
+    toaster?.show({
+      intent: "primary",
+      icon: "info-sign",
+      message: `Selected ${containerType} "${container.data}". Confirm with Use selection, then choose single images in the image list.`,
+    });
+  };
+
   const handleInputChange = (nodeData) => {
     const nodeId = nodeData.id;
+    // The tree passes its display node; category lives on the data node.
+    const treeNode = state.omeroFileTreeData?.[nodeId];
+    const category = treeNode?.category || getCategoryFromId(nodeId);
 
-    if (isDisallowed(nodeId, nodeData)) {
-      const category = nodeData?.category || getCategoryFromId(nodeId);
+    if (category === "images" && selectContainerOfImage) {
+      const container = findAllowedContainerOf(nodeId);
+      if (container) {
+        selectContainer(container);
+        return;
+      }
+    }
+
+    if (isDisallowed(nodeId, treeNode)) {
       let message;
       
       // Helper function to get suggested alternatives based on allowedCategories
@@ -79,6 +122,8 @@ const DatasetSelectWithPopover = ({
         message = allowedCategories.includes("plates")
           ? "Plate selection currently disabled."
           : `Plates cannot be selected for this output. Select a ${getSuggestedText()}.`;
+      } else if (category === "images") {
+        message = `Single images cannot be selected here. Select the ${getSuggestedText()} that contains them.`;
       } else if (category === "orphaned") {
         message = `Orphaned images container cannot be selected. Choose a ${getSuggestedText()}.`;
       } else {
@@ -156,6 +201,9 @@ const DatasetSelectWithPopover = ({
   const hasValidItems = state.omeroFileTreeSelection.some(
     (id) => !isDisallowed(id, state.omeroFileTreeData?.[id])
   );
+  const selectedNames = state.omeroFileTreeSelection.map(
+    (id) => state.omeroFileTreeData?.[id]?.data || id
+  );
 
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -198,6 +246,11 @@ const DatasetSelectWithPopover = ({
             onInteraction={(state) => setPopoverOpen(state)}
             content={
               <div className="flex flex-col h-[60vh]">
+                {selectionHint && (
+                  <Callout intent="primary" icon="info-sign" compact className="m-4 mb-0 max-w-md">
+                    {selectionHint}
+                  </Callout>
+                )}
                 <div className="flex-1 overflow-y-auto p-4">
                   <OmeroDataBrowser
                     key={refreshKey}
@@ -205,7 +258,12 @@ const DatasetSelectWithPopover = ({
                   />
                 </div>
                 <div className="p-4 border-t bg-bp-surface">
-                  <div className="flex justify-end gap-2">
+                  <div className="flex items-center justify-end gap-2">
+                    <span className="bp5-text-muted text-sm truncate mr-auto max-w-xs" title={selectedNames.join(", ")}>
+                      {selectedNames.length
+                        ? `Selected: ${selectedNames.join(", ")}`
+                        : "Nothing selected yet"}
+                    </span>
                     <Tooltip content="Refresh file tree">
                       <Button
                         icon="refresh"
@@ -224,6 +282,7 @@ const DatasetSelectWithPopover = ({
                     >
                       <Button
                         icon="send-message"
+                        text="Use selection"
                         onClick={handleSelectFolder}
                         intent={containsInvalid ? "warning" : "primary"}
                         disabled={!hasValidItems}

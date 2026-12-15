@@ -18,12 +18,18 @@ import {
   Tag,
   Spinner,
   SpinnerSize,
+  NonIdealState,
 } from "@blueprintjs/core";
 import { fetchPlateImages } from "../../apiService";
 import DatasetSelectWithPopover from "./DatasetSelectWithPopover";
 import { useAppContext } from "../../AppContext";
 import { WorkflowStepIntro } from "./HistoryFeedback";
 import { workflowImages, reconcileImageSelection } from "./workflowImageCache";
+
+const DATASET_SELECTION_HINT =
+  "Click a dataset or plate to select it, then press Use selection. " +
+  "Its images appear below the picker, where you can switch off single images.";
+const NO_IMAGES_IN_SELECTION = "The selected datasets or plates contain no images.";
 
 /**
  * Renders a single thumbnail lazily — only requests the image when it scrolls
@@ -623,6 +629,8 @@ const WorkflowInput = () => {
             }}
             multiSelect={true}
             allowedCategories={["datasets", "plates"]}
+            selectionHint={DATASET_SELECTION_HINT}
+            selectContainerOfImage={true}
             onClear={() => {
               updateState({ inputDatasets: [], images: [], historicalInputImages: [] });
               updateWIS({ selectedImageIds: [] });
@@ -697,6 +705,14 @@ const WorkflowInput = () => {
         )}
         
       </div>
+      {inputMode === "images" && !hasImageSources && (
+        <NonIdealState
+          icon="media"
+          title="No images selected yet"
+          description="Select one or more datasets or plates above. Their images appear here, all switched on, so you can leave out the ones you do not need."
+          className="mt-4"
+        />
+      )}
       {inputMode === "images" && hasImageSources && (
         <>
             {/* Filter bar and buttons */}
@@ -988,7 +1004,7 @@ const WorkflowInput = () => {
                   </>
                 ) : (
                   <p className="bp5-text-muted text-xs">
-                    No images match your search.
+                    {NO_IMAGES_IN_SELECTION}
                   </p>
                 )}
               </div>
@@ -1056,7 +1072,7 @@ const WorkflowInput = () => {
                     </>
                   ) : (
                     <p className="bp5-text-muted text-xs col-span-4">
-                      No images match your search.
+                      {NO_IMAGES_IN_SELECTION}
                     </p>
                   )}
                 </div>

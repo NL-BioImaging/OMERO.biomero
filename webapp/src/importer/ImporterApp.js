@@ -704,6 +704,23 @@ const ImporterApp = () => {
               1. Select destination in OMERO
             </h1>
             <Tooltip
+              content="Create new project"
+              placement="bottom"
+              usePortal={false}
+              className="text-md"
+            >
+              <Icon
+                icon="folder-new"
+                onClick={() => {
+                  openCreateContainerOverlay(true, "project");
+                }}
+                disabled={false}
+                color="#76899e"
+                className="cursor-pointer ml-3"
+                size={20}
+              />
+            </Tooltip>
+            <Tooltip
               content="Create new dataset"
               placement="bottom"
               usePortal={false}
@@ -717,23 +734,6 @@ const ImporterApp = () => {
                 disabled={false}
                 tooltip="Create new dataset"
                 color="#99b882"
-                className="cursor-pointer ml-3"
-                size={20}
-              />
-            </Tooltip>
-            <Tooltip
-              content="Create new project"
-              placement="bottom"
-              usePortal={false}
-              className="text-md"
-            >
-              <Icon
-                icon="folder-new"
-                onClick={() => {
-                  openCreateContainerOverlay(true, "project");
-                }}
-                disabled={false}
-                color="#76899e"
                 className="cursor-pointer ml-3"
                 size={20}
               />
@@ -815,6 +815,23 @@ const ImporterApp = () => {
                 {omeroFileTreeTitle}
               </h1>
               <Tooltip
+                content="Create new project"
+                placement="bottom"
+                usePortal={false}
+                className="text-md"
+              >
+                <Icon
+                  icon="folder-new"
+                  onClick={() => {
+                    openCreateContainerOverlay(true, "project");
+                  }}
+                  disabled={false}
+                  color="#76899e"
+                  className="cursor-pointer ml-3"
+                  size={20}
+                />
+              </Tooltip>
+              <Tooltip
                 content="Create new dataset"
                 placement="bottom"
                 usePortal={false}
@@ -828,23 +845,6 @@ const ImporterApp = () => {
                   disabled={false}
                   tooltip="Create new dataset"
                   color="#99b882"
-                  className="cursor-pointer ml-3"
-                  size={20}
-                />
-              </Tooltip>
-              <Tooltip
-                content="Create new project"
-                placement="bottom"
-                usePortal={false}
-                className="text-md"
-              >
-                <Icon
-                  icon="folder-new"
-                  onClick={() => {
-                    openCreateContainerOverlay(true, "project");
-                  }}
-                  disabled={false}
-                  color="#76899e"
                   className="cursor-pointer ml-3"
                   size={20}
                 />

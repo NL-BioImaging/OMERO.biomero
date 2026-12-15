@@ -3,6 +3,7 @@ import { FormGroup, InputGroup, NumericInput, Switch, HTMLSelect, Intent, Tag, C
 import { useAppContext } from "../../AppContext";
 import { HistoryFieldCue, WorkflowStepIntro } from "./HistoryFeedback";
 import { parseWorkflowList } from "../workflowModes";
+import ComputeResourceChoice, { findGpuInput, gpuChoiceDefault } from "./ComputeResourceChoice";
 
 const WorkflowForm = () => {
   const { state, updateState } = useAppContext();
@@ -13,6 +14,8 @@ const WorkflowForm = () => {
   const versionMatch = ghURL?.match(/\/tree\/(v[\d.]+)/);
   const configuredVersion = versionMatch ? versionMatch[1] : "";
   const workflowMetadata = state.selectedWorkflow?.metadata;
+  const computeOptions = workflowMetadata?.computeOptions;
+  const gpuInput = findGpuInput(workflowMetadata?.inputs);
   const workflowName = state.selectedWorkflow?.name;
   const workflowVersions = state.workflowVersions?.[workflowName];
   const availableVersions = workflowVersions?.available_versions || [];
@@ -86,6 +89,9 @@ const WorkflowForm = () => {
     }
     return acc;
   }, {});
+  if (gpuInput) {
+    defaultValues[gpuInput.id] = gpuChoiceDefault(gpuInput, computeOptions);
+  }
 
   useEffect(() => {
     if (selectedVersion && workflowMetadata) {
@@ -173,6 +179,19 @@ const WorkflowForm = () => {
       const isFormatField = id === "Format";
       const { isPlateWorkflow, isZarrWorkflow } = getWorkflowFlags(workflowName);
       const requiresZarr = isPlateWorkflow || isZarrWorkflow;
+
+      if (input === gpuInput) {
+        return (
+          <ComputeResourceChoice
+            key={id}
+            input={input}
+            value={state.formData[id] !== undefined ? state.formData[id] : defaultValues[id]}
+            defaultValue={defaultValues[id]}
+            perRun={computeOptions?.gpuPerRun}
+            onChange={(useGpu) => handleInputChange(id, useGpu)}
+          />
+        );
+      }
 
         switch (type) {
           case "string":

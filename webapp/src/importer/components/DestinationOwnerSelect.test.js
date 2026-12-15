@@ -149,6 +149,40 @@ test("falls back to the user's own data when the remembered member left the grou
   expect(treeOwner()).toBe(ME);
 });
 
+test("names a remembered member as loading until the members are loaded", async () => {
+  window.sessionStorage.setItem(rememberedOwnerKey(LAB_A), "12");
+
+  render(<OwnerFilter groupId={LAB_A} />);
+  expect(screen.getByRole("button", { name: "Owner: Loading members..." })).toBeInTheDocument();
+
+  await membersLoaded();
+  expect(treeOwner()).toBe(12);
+  expect(screen.getByRole("button", { name: "Owner: Zoe Visser" })).toBeInTheDocument();
+});
+
+test("falls back to the user's own data when the members of a remembered member's group cannot be loaded", async () => {
+  const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+  window.sessionStorage.setItem(rememberedOwnerKey(LAB_A), "12");
+  fetchGroupMembers.mockRejectedValue(new Error("Network Error"));
+
+  await renderLoadedFilter({ groupId: LAB_A });
+
+  expect(treeOwner()).toBe(ME);
+  expect(screen.getByRole("button", { name: "Owner: Me" })).toBeInTheDocument();
+  warn.mockRestore();
+});
+
+test("keeps a remembered all-members choice when the members cannot be loaded", async () => {
+  const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+  window.sessionStorage.setItem(rememberedOwnerKey(LAB_A), "-1");
+  fetchGroupMembers.mockRejectedValue(new Error("Network Error"));
+
+  await renderLoadedFilter({ groupId: LAB_A });
+
+  expect(treeOwner()).toBe(-1);
+  warn.mockRestore();
+});
+
 test("keeps a remembered all-members choice once the members are loaded", async () => {
   window.sessionStorage.setItem(rememberedOwnerKey(LAB_A), "-1");
 

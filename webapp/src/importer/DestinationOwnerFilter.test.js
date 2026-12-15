@@ -14,12 +14,26 @@ jest.mock("../apiService", () => ({
   fetchGroupMembers: jest.fn(),
 }));
 jest.mock("../shared/useDashboard", () => () => ({ iframeUrl: "", error: null, retry: jest.fn() }));
-jest.mock("../shared/components/OmeroDataBrowser", () => () => <div>OMERO tree</div>);
+// The tree counts how often it is drawn afresh and lets a test pick dataset-1.
+const mockTreeMounted = jest.fn();
+jest.mock("../shared/components/OmeroDataBrowser", () => {
+  const { useEffect } = jest.requireActual("react");
+  return function MockOmeroDataBrowser({ onSelectCallback }) {
+    useEffect(() => mockTreeMounted(), []);
+    return (
+      <button type="button" onClick={() => onSelectCallback({ id: "dataset-1" }, null, {})}>
+        Pick dataset 1
+      </button>
+    );
+  };
+});
 jest.mock("../shared/components/GroupSelect", () => () => null);
 jest.mock("./components/FileBrowser", () => () => null);
 jest.mock("./components/AdminPanel", () => () => null);
 jest.mock("./components/MetadataForms", () => () => null);
-jest.mock("./components/NewContainerOverlay", () => () => null);
+jest.mock("./components/NewContainerOverlay", () => ({ selectedOmeroTarget }) => (
+  <div>{`Create in: ${selectedOmeroTarget?.data ?? "nothing"}`}</div>
+));
 jest.mock("./components/ResumableUploader", () => () => null);
 
 const ME = 7;
@@ -38,7 +52,10 @@ const renderImporter = async () => {
       urls: { dashboard_imports: "" },
       config: { UPLOADER: { enabled: true } },
       groupFolderMappings: { [LAB_A]: { folder: "root" } },
-      omeroFileTreeData: { root: { index: "root", children: [] } },
+      omeroFileTreeData: {
+        root: { index: "root", children: ["dataset-1"] },
+        "dataset-1": { index: "dataset-1", data: "My dataset" },
+      },
       localFileTreeData: null,
       omeroFileTreeSelection: ["dataset-1"],
       localFileTreeSelection: [],
@@ -69,6 +86,7 @@ const chooseOwner = async (name) => {
 };
 
 beforeEach(() => {
+  mockTreeMounted.mockClear();
   document.body.innerHTML = '<div id="root" data-metabase-url="" data-is-admin="false"></div>';
   window.sessionStorage.clear();
   fetchGroupMembers.mockResolvedValue({
@@ -115,4 +133,34 @@ test("the upload panel filters its destination tree with the same owner", async 
   const uploadPanel = screen.getByRole("tabpanel");
   expect(within(uploadPanel).getByRole("button", { name: "Owner: All members" })).toBeInTheDocument();
   expect(loadOmeroTreeData.mock.calls).toEqual([[ME], [-1]]);
+});
+
+test("choosing another owner redraws the destination tree collapsed", async () => {
+  await renderImporter();
+  const mountsBefore = mockTreeMounted.mock.calls.length;
+
+  await chooseOwner("All members");
+
+  expect(mockTreeMounted.mock.calls.length).toBe(mountsBefore + 1);
+});
+
+test("the upload tab's destination tree is redrawn on an owner change too", async () => {
+  await renderImporter();
+  fireEvent.click(screen.getByRole("tab", { name: /Upload/ }));
+  const mountsBefore = mockTreeMounted.mock.calls.length;
+
+  await chooseOwner("All members");
+
+  // Both tabs stay mounted; each redraws its own tree once.
+  expect(mockTreeMounted.mock.calls.length).toBe(mountsBefore + 2);
+});
+
+test("choosing another owner clears the target for new containers", async () => {
+  await renderImporter();
+  fireEvent.click(within(screen.getByRole("tabpanel")).getByRole("button", { name: "Pick dataset 1" }));
+  expect(screen.getByText("Create in: My dataset")).toBeInTheDocument();
+
+  await chooseOwner("All members");
+
+  expect(screen.getByText("Create in: nothing")).toBeInTheDocument();
 });

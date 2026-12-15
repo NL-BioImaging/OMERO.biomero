@@ -12,6 +12,8 @@ import { ALL_OWNERS, fetchGroupMembers } from "../../apiService";
 const OWNER_STORAGE_KEY_PREFIX = "omero_biomero.importer.destinationOwner.";
 const MY_DATA_LABEL = "Me";
 const ALL_OWNERS_LABEL = "All members";
+// Shown while a remembered member is not yet among the loaded options.
+const LOADING_OWNER_LABEL = "Loading members...";
 
 const ownerStorageKey = (groupId) => `${OWNER_STORAGE_KEY_PREFIX}${groupId}`;
 
@@ -44,6 +46,18 @@ const toSortedMembers = (experimenters) =>
     .map((experimenter) => ({ id: experimenter["@id"], name: memberName(experimenter) }))
     .sort((left, right) => left.name.localeCompare(right.name));
 
+// Keeps an owner the menu can offer; any other falls back to the user's own data.
+const offeredOwnerOrMine = (ownerId, userId, groupMembers) => {
+  const ownerOffered =
+    ownerId === userId ||
+    ownerId === ALL_OWNERS ||
+    groupMembers.some((member) => member.id === ownerId);
+  if (!ownerOffered) {
+    console.debug("Remembered destination owner is not offered; showing your own data");
+  }
+  return ownerOffered ? ownerId : userId;
+};
+
 /**
  * Owner whose projects, datasets and screens the import destination tree
  * lists: the user's own by default, another member's or everyone's.
@@ -69,21 +83,16 @@ export const useDestinationOwner = (groupId, userId) => {
         setMembers(groupMembers);
         setMembersError(null);
         // A remembered member may have left the group since.
-        setOwnerIdState((currentOwnerId) => {
-          const ownerStillOffered =
-            currentOwnerId === userId ||
-            currentOwnerId === ALL_OWNERS ||
-            groupMembers.some((member) => member.id === currentOwnerId);
-          if (!ownerStillOffered) {
-            console.debug("Remembered destination owner left the group; showing your own data");
-          }
-          return ownerStillOffered ? currentOwnerId : userId;
-        });
+        setOwnerIdState((currentOwnerId) =>
+          offeredOwnerOrMine(currentOwnerId, userId, groupMembers)
+        );
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
         console.warn("Cannot load the group members for the owner filter:", error);
         setMembersError("Other members could not be loaded.");
+        // Without the member list a remembered member cannot be offered.
+        setOwnerIdState((currentOwnerId) => offeredOwnerOrMine(currentOwnerId, userId, []));
       });
     return () => controller.abort();
   }, [groupId, userId]);
@@ -126,7 +135,7 @@ const renderOwnerOption = (owner, { handleClick, handleFocus, modifiers }) => {
 // Filters the import destination tree by owner, like OMERO.web's owner menu.
 const DestinationOwnerSelect = ({ options, ownerId, onChange, membersError }) => {
   const selectedOwner = options.find((owner) => owner.id === ownerId);
-  const selectedOwnerName = selectedOwner?.name || MY_DATA_LABEL;
+  const selectedOwnerName = selectedOwner?.name ?? LOADING_OWNER_LABEL;
 
   return (
     <div className="flex items-center mt-2">

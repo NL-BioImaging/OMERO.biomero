@@ -122,13 +122,15 @@ class AdminConfigTests(TestCase):
 
     def test_get_non_admin_without_usable_json_config_receives_empty_config(self):
         missing = self._tmpdir / "missing.json"
+        invalid_json = self._tmpdir / "invalid.json"
+        invalid_json.write_text('{"UPLOADER": ')
         not_an_object = self._tmpdir / "list.json"
         not_an_object.write_text('["UPLOADER"]')
         wrong_section_types = self._tmpdir / "wrong-types.json"
         wrong_section_types.write_text(
             '{"UPLOADER": true, "PREPROCESSING_EXTENSION_MAP": [".lif"]}'
         )
-        for path in (missing, not_an_object, wrong_section_types):
+        for path in (missing, invalid_json, not_an_object, wrong_section_types):
             with self.subTest(path=path.name):
                 resp = self._get_as_non_admin(path)
                 self.assertEqual(resp.status_code, 200)

@@ -12,6 +12,7 @@ from django.views.decorators.http import require_http_methods
 from omeroweb.webclient.decorators import login_required
 from .settings import CONFIG_FILE_PATH
 from .config_validation import ConfigValidationError, validate_ini_sections
+from .utils import load_json_object
 
 logger = logging.getLogger(__name__)
 
@@ -21,23 +22,17 @@ logger = logging.getLogger(__name__)
 USER_VISIBLE_UPLOADER_KEYS = ("enabled", "upload_to_group_folder", "chunk_size")
 
 
-def _read_json_config():
-    """Return the JSON configuration (biomero-config.json), or {} if unreadable."""
-    if not os.path.exists(CONFIG_FILE_PATH):
-        return {}
-    try:
-        with open(CONFIG_FILE_PATH, "r") as f:
-            return json.load(f)
-    except Exception as e:
-        logger.error(f"Error reading JSON config: {str(e)}")
-        return {}
+def _user_visible_config(json_config: dict) -> dict:
+    """Select the settings from the JSON configuration that any user may read.
 
+    Args:
+        json_config: The parsed JSON configuration (biomero-config.json).
 
-def _user_visible_config(json_config):
-    """Select the settings from json_config that any user may read."""
+    Returns:
+        The allowlisted UPLOADER keys and the preprocessing extension map,
+        leaving out sections that are missing or of the wrong type.
+    """
     config = {}
-    if not isinstance(json_config, dict):
-        return config
     uploader = json_config.get("UPLOADER")
     if isinstance(uploader, dict):
         config["UPLOADER"] = {
@@ -59,7 +54,11 @@ def admin_config(request, conn=None, **kwargs):
     if request.method == "GET":
         try:
             if not conn.isAdmin():
-                user_config = _user_visible_config(_read_json_config())
+                logger.debug(
+                    "Serving the importer settings only to non-admin user %s",
+                    conn.getUser().getId(),
+                )
+                user_config = _user_visible_config(load_json_object(CONFIG_FILE_PATH))
                 return JsonResponse({"config": user_config})
             # Use BIOMERO's public loader so reads and writes follow the same
             # layered or authoritative-file policy. Legacy [MODELS] remains a
@@ -86,7 +85,7 @@ def admin_config(request, conn=None, **kwargs):
             if workflows:
                 config_dict["WORKFLOWS"] = workflows
 
-            json_config = _read_json_config()
+            json_config = load_json_object(CONFIG_FILE_PATH)
 
             # Merge JSON config into config_dict
             # Note: JSON config allows nested dicts, while INI is flat (section -> key/value)

@@ -48,26 +48,27 @@ def original_pixel_comparison_default(workflow_name):
         return False
 
 
-def workflow_compute_options(workflow_name):
+def workflow_compute_options(slurm_client: SlurmClient, workflow_name: str) -> dict:
     """Resolve the administrator's CPU/GPU policy for a workflow's run form.
 
     BIOMERO core reads the same values at submission: ``<name>_use_gpu`` in
     ``[WORKFLOWS]`` is the default when a run does not choose, and only with
     ``inject_gpu_flag`` does a run's ``use_gpu`` input change the Slurm
-    resources. Returns None when the configuration cannot be read, so the
-    form keeps the descriptor's default.
+    resources.
+
+    Args:
+        slurm_client: A client built from the BIOMERO configuration.
+        workflow_name: The configured workflow name.
+
+    Returns:
+        dict: ``gpuDefault`` (the workflow's GPU default) and ``gpuPerRun``
+            (whether a run's choice changes the Slurm resources).
     """
-    try:
-        with SlurmClient.from_config(config_only=True) as sc:
-            return {
-                "gpuDefault": bool(
-                    sc.slurm_model_use_gpu.get(workflow_name.lower(), False)),
-                "gpuPerRun": bool(sc.inject_gpu_flag),
-            }
-    except Exception as exc:
-        logger.warning(
-            "Could not read the CPU/GPU policy for %s: %s", workflow_name, exc)
-        return None
+    return {
+        "gpuDefault": bool(slurm_client.slurm_model_use_gpu.get(
+            workflow_name.lower(), False)),
+        "gpuPerRun": bool(slurm_client.inject_gpu_flag),
+    }
 
 
 def get_roi_script_capability(script_service, scripts=None):
@@ -526,11 +527,23 @@ def run_workflow_script(request, conn=None, **kwargs):
 @login_required()
 @require_http_methods(["GET"])
 def list_workflows(request, conn=None, **kwargs):
-    """GET /api/analyzer/workflows/ → {"workflows": [name, ...]}"""
+    """GET /api/analyzer/workflows/ → workflow names and their CPU/GPU policy.
+
+    Returns ``{"workflows": [name, ...], "computeOptions": {name: {...}}}``
+    (see ``workflow_compute_options``). The policy is read here, not with
+    the cached descriptors, so a saved admin setting shows at the next page
+    load, and regular users get it without the admin-only config endpoint.
+    """
     try:
         with SlurmClient.from_config(config_only=True) as sc:
             workflows = list(sc.slurm_model_images.keys())
-        return JsonResponse({"workflows": workflows})
+            compute_options = {
+                name: workflow_compute_options(sc, name) for name in workflows
+            }
+        return JsonResponse({
+            "workflows": workflows,
+            "computeOptions": compute_options,
+        })
     except Exception as e:
         logger.error(f"Error listing workflows: {str(e)}")
         return JsonResponse({"error": str(e)}, status=500)
@@ -549,9 +562,6 @@ def get_workflow_metadata(request, conn=None, **kwargs):
     GET /api/analyzer/workflows/?repo=URL → descriptor fetched directly from GitHub.
 
     Returns the biomero-schema descriptor dict enriched with ``githubUrl``.
-    A configured workflow also gets ``computeOptions`` (see
-    ``workflow_compute_options``), read on every request so a saved admin
-    setting applies without waiting for the descriptor cache to expire.
 
     Caching strategy:
     - Versioned URLs (/tree/vX.Y.Z) are immutable → 24-hour Django cache TTL.
@@ -574,20 +584,11 @@ def get_workflow_metadata(request, conn=None, **kwargs):
     stale_key = f"{cache_key}:stale"
     no_cache = "no-cache" in request.headers.get("Cache-Control", "")
 
-    def metadata_response(descriptor, cache_state):
-        # The descriptor is cached; the admin's CPU/GPU policy is not.
-        if not repo_url:
-            descriptor = {
-                **descriptor,
-                "computeOptions": workflow_compute_options(workflow_name),
-            }
-        response = JsonResponse(descriptor)
-        response["X-Cache"] = cache_state
-        return response
-
     cached = None if no_cache else cache.get(cache_key)
     if cached is not None:
-        return metadata_response(cached, "HIT")
+        response = JsonResponse(cached)
+        response["X-Cache"] = "HIT"
+        return response
 
     try:
         with SlurmClient.from_config(config_only=True) as sc:
@@ -608,7 +609,9 @@ def get_workflow_metadata(request, conn=None, **kwargs):
         cache.set(cache_key, enriched, ttl)
         # Always refresh the stale fallback with no expiry so it survives future 429s.
         cache.set(stale_key, enriched, None)
-        return metadata_response(enriched, "MISS")
+        response = JsonResponse(enriched)
+        response["X-Cache"] = "MISS"
+        return response
     except Exception as e:
         # On GitHub rate-limit (or any transient error) try to serve stale data.
         stale = cache.get(stale_key)
@@ -616,7 +619,9 @@ def get_workflow_metadata(request, conn=None, **kwargs):
             logger.warning(
                 f"GitHub error for {identifier!r} — serving stale cache: {e}"
             )
-            return metadata_response(stale, "STALE")
+            response = JsonResponse(stale)
+            response["X-Cache"] = "STALE"
+            return response
         logger.error(
             f"Error fetching metadata for workflow {workflow_name or repo_url}: {str(e)}"
         )

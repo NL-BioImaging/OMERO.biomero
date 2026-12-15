@@ -16,7 +16,7 @@ const gpuInput = (defaultValue) => ({
 const openForm = ({ inputs, computeOptions, formData = {} }) => {
   const updateState = jest.fn();
   useAppContext.mockReturnValue({ updateState, state: {
-    selectedWorkflow: { name: 'cellpose', metadata: { inputs, computeOptions } },
+    selectedWorkflow: { name: 'cellpose', metadata: { inputs }, computeOptions },
     workflowVersions: { cellpose: { available_versions: ['v1'], latest_version: 'v1' } },
     slurmStatus: 'online',
     formData: { version: 'v1', ...formData },
@@ -64,15 +64,16 @@ test('records the user choice as the use_gpu input', () => {
 });
 
 test.each([
-  [{ gpuDefault: true, gpuPerRun: true }, false],
-  [undefined, false],
-  [{ gpuDefault: true, gpuPerRun: false }, true],
-])('explains the consequences of the choice: %j', (computeOptions, adminScheduled) => {
+  [{ gpuDefault: true, gpuPerRun: true }, CONSEQUENCE_NOTE, ADMIN_SCHEDULED_NOTE],
+  [undefined, CONSEQUENCE_NOTE, ADMIN_SCHEDULED_NOTE],
+  // Without per-run scheduling the choice does not change the queue.
+  [{ gpuDefault: true, gpuPerRun: false }, ADMIN_SCHEDULED_NOTE, CONSEQUENCE_NOTE],
+])('explains what the choice changes: %j', (computeOptions, shown, hidden) => {
   openForm({ inputs: [gpuInput(true)], computeOptions });
 
   expect(screen.getByText('Compute resource')).toBeInTheDocument();
-  expect(screen.getByText(CONSEQUENCE_NOTE, { exact: false })).toBeInTheDocument();
-  expect(screen.queryByText(ADMIN_SCHEDULED_NOTE, { exact: false }) !== null).toBe(adminScheduled);
+  expect(screen.getByText(shown)).toBeInTheDocument();
+  expect(screen.queryByText(hidden)).not.toBeInTheDocument();
 });
 
 test.each([

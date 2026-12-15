@@ -527,6 +527,8 @@ export const AppProvider = ({ children }) => {
         description: metadata[index]?.description || "No description available",
         metadata: metadata[index],
         githubUrl: metadata[index]?.githubUrl || null,
+        // The admin's CPU/GPU policy; absent when the server does not send it.
+        computeOptions: response?.computeOptions?.[workflow],
       }));
 
       updateState({

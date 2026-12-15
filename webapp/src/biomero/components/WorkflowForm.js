@@ -14,7 +14,7 @@ const WorkflowForm = () => {
   const versionMatch = ghURL?.match(/\/tree\/(v[\d.]+)/);
   const configuredVersion = versionMatch ? versionMatch[1] : "";
   const workflowMetadata = state.selectedWorkflow?.metadata;
-  const computeOptions = workflowMetadata?.computeOptions;
+  const computeOptions = state.selectedWorkflow?.computeOptions;
   const gpuInput = findGpuInput(workflowMetadata?.inputs);
   const workflowName = state.selectedWorkflow?.name;
   const workflowVersions = state.workflowVersions?.[workflowName];

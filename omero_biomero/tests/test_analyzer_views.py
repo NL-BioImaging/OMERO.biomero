@@ -766,6 +766,8 @@ class AnalyzerViewsTests(TestCase):
     def test_list_workflows_success(self):
         class StubSlurm(self._StubSlurmBase):
             slurm_model_images = {"wfA": "img", "wfB": "img2"}
+            slurm_model_use_gpu = {"wfa": True}
+            inject_gpu_flag = True
 
         with patch("omero_biomero.analyzer_views.SlurmClient", StubSlurm):
             view = _raw("list_workflows")
@@ -774,6 +776,10 @@ class AnalyzerViewsTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         data = json.loads(resp.content)
         self.assertCountEqual(data["workflows"], ["wfA", "wfB"])
+        self.assertEqual(data["computeOptions"], {
+            "wfA": {"gpuDefault": True, "gpuPerRun": True},
+            "wfB": {"gpuDefault": False, "gpuPerRun": True},
+        })
 
     def test_list_workflows_error(self):
         class StubSlurmError(self._StubSlurmBase):
@@ -831,69 +837,10 @@ class AnalyzerViewsTests(TestCase):
         ]
         for use_gpu, inject, expected in cases:
             with self.subTest(use_gpu=use_gpu, inject=inject):
-                class StubSlurm(self._StubSlurmBase):
-                    # Core keys the per-workflow defaults by lowercase name.
-                    slurm_model_use_gpu = use_gpu
-                    inject_gpu_flag = inject
-
-                with patch("omero_biomero.analyzer_views.SlurmClient", StubSlurm):
-                    self.assertEqual(workflow_compute_options("wfA"), expected)
-
-    def test_workflow_compute_options_unreadable_config_keeps_descriptor_default(self):
-        from omero_biomero.analyzer_views import workflow_compute_options
-
-        class StubSlurmError(self._StubSlurmBase):
-            def __enter__(self):
-                raise RuntimeError("config unreadable")
-
-        with patch("omero_biomero.analyzer_views.SlurmClient", StubSlurmError):
-            self.assertIsNone(workflow_compute_options("wfA"))
-
-    def test_get_workflow_metadata_reads_compute_options_past_the_cache(self):
-        from django.core.cache import cache
-
-        cache.clear()
-        self.addCleanup(cache.clear)
-
-        class StubSlurm(self._StubSlurmBase):
-            slurm_model_use_gpu = {"wfa": True}
-            inject_gpu_flag = True
-
-        view = _raw("get_workflow_metadata")
-        request = SimpleNamespace(method="GET", GET={}, headers={})
-        with patch("omero_biomero.analyzer_views.SlurmClient", StubSlurm):
-            first = view(request, name="wfA")
-            # The administrator switches the default to CPU after the
-            # descriptor was cached; the next form load must show it.
-            StubSlurm.slurm_model_use_gpu = {"wfa": False}
-            second = view(request, name="wfA")
-
-        self.assertEqual(first["X-Cache"], "MISS")
-        self.assertEqual(second["X-Cache"], "HIT")
-        self.assertEqual(json.loads(first.content)["computeOptions"],
-                         {"gpuDefault": True, "gpuPerRun": True})
-        self.assertEqual(json.loads(second.content)["computeOptions"],
-                         {"gpuDefault": False, "gpuPerRun": True})
-        self.assertNotIn("computeOptions", cache.get("workflow_metadata:wfA"))
-
-    def test_get_workflow_metadata_by_repo_url_has_no_compute_options(self):
-        from django.core.cache import cache
-
-        cache.clear()
-        self.addCleanup(cache.clear)
-        repo = "https://github.com/org/wfA/tree/v1.0.0"
-
-        class StubSlurm(self._StubSlurmBase):
-            _metadata = {repo: {"inputs": []}}
-            slurm_model_use_gpu = {"wfa": True}
-            inject_gpu_flag = True
-
-        with patch("omero_biomero.analyzer_views.SlurmClient", StubSlurm):
-            view = _raw("get_workflow_metadata")
-            request = SimpleNamespace(method="GET", GET={"repo": repo}, headers={})
-            resp = view(request)
-        self.assertEqual(resp.status_code, 200)
-        self.assertNotIn("computeOptions", json.loads(resp.content))
+                # Core keys the per-workflow defaults by lowercase name.
+                sc = SimpleNamespace(slurm_model_use_gpu=use_gpu,
+                                     inject_gpu_flag=inject)
+                self.assertEqual(workflow_compute_options(sc, "wfA"), expected)
 
     # GitHub URL is provided by get_workflow_metadata in field 'githubUrl'
 

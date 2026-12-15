@@ -15,7 +15,7 @@ export const CONSEQUENCE_NOTE =
   "budget. CPU often starts sooner on a busy cluster but is slower per image.";
 
 export const ADMIN_SCHEDULED_NOTE =
-  "Your administrator decides whether this workflow is queued for a GPU; this choice " +
+  "Your administrator decides whether runs of this workflow get a GPU; this choice " +
   "only tells the workflow whether to use one.";
 
 // Workflows that run on both offer the choice as a Boolean use_gpu input.
@@ -35,12 +35,12 @@ const ComputeResourceChoice = ({ input, value, defaultValue, perRun, onChange })
   return (
     <FormGroup
       label={<span>Compute resource <HistoryFieldCue field={input.id} /></span>}
-      helperText={perRun === false ? `${CONSEQUENCE_NOTE} ${ADMIN_SCHEDULED_NOTE}` : CONSEQUENCE_NOTE}
+      helperText={perRun === false ? ADMIN_SCHEDULED_NOTE : CONSEQUENCE_NOTE}
     >
       <RadioGroup
         inline
         name={input.id}
-        selectedValue={value === true || value === "true" ? GPU : CPU}
+        selectedValue={value ? GPU : CPU}
         onChange={(e) => onChange(e.currentTarget.value === GPU)}
       >
         <Radio value={CPU} label={label("CPU", false)} />

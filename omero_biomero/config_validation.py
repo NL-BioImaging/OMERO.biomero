@@ -5,6 +5,11 @@ import json
 from urllib.parse import urlsplit
 
 
+# [UI] keys shared by the settings API and the run endpoint's batch limit.
+UI_MAX_BATCH_JOBS = "max_batch_jobs"
+UI_ALLOW_DANGEROUS_JOBS = "allow_dangerous_jobs"
+
+
 class ConfigValidationError(ValueError):
     def __init__(self, fields):
         super().__init__("Correct the highlighted configuration fields.")

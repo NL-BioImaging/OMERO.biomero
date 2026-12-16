@@ -300,6 +300,89 @@ class AnalyzerViewsTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("disabled by the administrator", response.content.decode())
 
+    def test_batch_job_limit_follows_admin_ui_settings(self):
+        from omero_biomero.analyzer_views import batch_job_limit
+
+        cases = [
+            ({}, 100), ({"max_batch_jobs": ""}, 100),
+            ({"max_batch_jobs": "20"}, 20),
+            ({"allow_dangerous_jobs": "true"}, 100),
+            ({"allow_dangerous_jobs": "false"}, 10),
+            ({"max_batch_jobs": "50", "allow_dangerous_jobs": "false"}, 10),
+            # The web form switches dangerous jobs off only for exactly "false".
+            ({"allow_dangerous_jobs": "False"}, 100),
+            ({"max_batch_jobs": "5", "allow_dangerous_jobs": "false"}, 5),
+            ({"max_batch_jobs": "many"}, 10),
+        ]
+        for ui, expected in cases:
+            with self.subTest(ui=ui):
+                config = configparser.ConfigParser()
+                if ui:
+                    config["UI"] = ui
+                with patch("omero_biomero.analyzer_views.SlurmClient.load_config",
+                           return_value=config):
+                    self.assertEqual(batch_job_limit(), expected)
+        with patch("omero_biomero.analyzer_views.SlurmClient.load_config",
+                   side_effect=OSError("unreadable")):
+            self.assertEqual(batch_job_limit(), 10)
+
+    def _submit_batched(self, ids, batch_size, batch_enabled=True, limit=10):
+        class Session(dict):
+            modified = False
+
+        svc = MagicMock()
+        script = MagicMock()
+        script.id = 42
+        script.getName.return_value = ("SLURM_Run_Workflow_Batched.py"
+                                       if batch_enabled else "SLURM_Run_Workflow.py")
+        svc.getScripts.return_value = [script]
+        svc.runScript.return_value.getJob.return_value._id = 99
+        conn = MagicMock()
+        conn.getScriptService.return_value = svc
+        params = {"IDs": ids, "Data_Type": "Image",
+                  "batchEnabled": batch_enabled, "batchSize": batch_size}
+        request = SimpleNamespace(method="POST", session=Session(), body=json.dumps({
+            "workflow_name": "wfA", "params": params}).encode())
+        with patch("omero_biomero.analyzer_views.prepare_workflow_parameters",
+                   return_value=params) as prepare, patch(
+                "omero_biomero.analyzer_views.original_pixel_comparison_default",
+                return_value=False), patch(
+                "omero_biomero.analyzer_views.batch_job_limit", return_value=limit):
+            response = _raw("run_workflow_script")(request, conn=conn)
+        # A rejected run must not reach the descriptor fetch or the script.
+        if response.status_code == 400:
+            prepare.assert_not_called()
+            svc.runScript.assert_not_called()
+        return response, svc
+
+    def test_batched_run_over_the_admin_limit_is_rejected(self):
+        # 21 images in batches of 2 is 11 jobs, one more than the limit.
+        response, svc = self._submit_batched(list(range(1, 22)), 2)
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("would start 11 parallel jobs", response.content.decode())
+        self.assertIn("at most 10", response.content.decode())
+        svc.runScript.assert_not_called()
+
+    def test_batched_run_at_the_admin_limit_is_submitted(self):
+        # 20 images in batches of 2 is exactly 10 jobs.
+        response, svc = self._submit_batched(list(range(1, 21)), 2)
+        self.assertEqual(response.status_code, 200, response.content)
+        svc.runScript.assert_called_once()
+
+    def test_batched_run_rejects_an_invalid_batch_size(self):
+        for batch_size in (0, -1, "2", 2.5, True, None):
+            with self.subTest(batch_size=batch_size):
+                response, svc = self._submit_batched([1, 2, 3], batch_size)
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assertIn("batchSize", response.content.decode())
+                svc.runScript.assert_not_called()
+
+    def test_unbatched_run_ignores_the_batch_limit(self):
+        response, svc = self._submit_batched(
+            list(range(1, 22)), 1, batch_enabled=False, limit=1)
+        self.assertEqual(response.status_code, 200, response.content)
+        svc.runScript.assert_called_once()
+
     def test_invalid_image_selection_is_rejected_before_script_submission(self):
         class Script:
             id = 42

@@ -545,7 +545,7 @@ class ImporterViewsTests(TestCase):
                 "group": "grp1",
             }
         }
-        self.assertEqual(self._post_import(payload).status_code, 500)
+        self.assertEqual(self._post_import(payload).status_code, 400)
         self.assertEqual(created, [])
 
     def test_create_upload_order_and_initialize_biomero_importer(self):
@@ -914,10 +914,11 @@ class ImportUploadedFileTests(TestCase):
         self._original_process_files = getattr(self.mod, "process_files", None)
         self._process_files_calls = []
 
-        def mock_process_files(items, destinations, group, username):
+        def mock_process_files(items, destinations, group, username, base_dir=None, **kwargs):
+            # Record the full path the order would get from base_dir + item.
             self._process_files_calls.append(
                 {
-                    "items": items,
+                    "items": [os.path.join(base_dir, item) if base_dir else item for item in items],
                     "destinations": destinations,
                     "group": group,
                     "username": username,
@@ -1427,3 +1428,209 @@ class ImportUploadedFileTests(TestCase):
         self.assertEqual(len(self._process_files_calls), 2)
         self.assertIn("user_1", self._process_files_calls[0]["items"][0])
         self.assertIn("user_2", self._process_files_calls[1]["items"][0])
+
+
+class ImportPathContainmentTests(TestCase):
+    """Client-supplied paths stay inside the user's group folder."""
+
+    GROUP_A = 1
+    GROUP_ROOT = 2
+    GROUP_UNMAPPED = 3
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        _ensure_stubs()
+
+    def setUp(self):
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix="test_contain_base_"))
+        self.outside = os.path.realpath(tempfile.mkdtemp(prefix="test_contain_out_"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.addCleanup(shutil.rmtree, self.outside, True)
+        os.makedirs(os.path.join(self.base, "grpA"))
+        for path in (
+            os.path.join(self.base, "grpA", "a.tif"),
+            os.path.join(self.base, "secret.tif"),
+            os.path.join(self.outside, "outside.tif"),
+        ):
+            open(path, "w").close()
+        self.mappings_path = os.path.join(self.base, "group-mappings.json")
+        with open(self.mappings_path, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    str(self.GROUP_A): {"folder": "grpA", "groupName": "A"},
+                    str(self.GROUP_ROOT): {"folder": "root", "groupName": "R"},
+                },
+                fh,
+            )
+
+        _INGEST_LOG.clear()
+        self.factory = RequestFactory()
+        self.mod = _import_module()
+        self.mod.BASE_DIR = self.base
+        self.mod.GROUP_MAPPINGS_FILE_PATH = self.mappings_path
+        self.mod.CONFIG_FILE_PATH = os.path.join(self.base, "missing-config.json")
+        self.mod.PREPROCESSING_EXTENSION_MAP = {}
+        self.created = []
+        self.mod.create_upload_order = self.created.append
+        self.conn = self._fake_conn()
+
+    def _fake_conn(self, current_group=GROUP_A):
+        conn = MagicMock()
+        conn.isAdmin.return_value = False
+        conn.getUser.return_value.getName.return_value = "alice"
+        groups = {}
+        for group_id, name in (
+            (self.GROUP_A, "A"),
+            (self.GROUP_ROOT, "R"),
+            (self.GROUP_UNMAPPED, "U"),
+        ):
+            group = MagicMock()
+            group.getId.return_value = group_id
+            group.getName.return_value = name
+            groups[group_id] = group
+        conn.getGroupsMemberOf.return_value = list(groups.values())
+        conn.getGroupFromContext.return_value = groups[current_group]
+        conn.getObject.return_value.canLink.return_value = True
+        return conn
+
+    def _folder(self, item_id=None, group=GROUP_A):
+        params = {"group": group}
+        if item_id is not None:
+            params["item_id"] = item_id
+        request = self.factory.get("/importer/get_folder_contents", data=params)
+        response = self.mod.get_folder_contents(request, conn=self.conn)
+        # Depending on the decorator in use, listings arrive as dict or JSON.
+        if isinstance(response, JsonResponse):
+            return json.loads(response.content.decode("utf-8"))
+        return response
+
+    def _import(self, selected, group="A", destinations=(("datasets", 5),)):
+        request = self.factory.post(
+            "/importer/import_selected",
+            data=json.dumps(
+                {
+                    "upload": {
+                        "selectedLocal": selected,
+                        "selectedOmero": [list(d) for d in destinations],
+                        "group": group,
+                    }
+                }
+            ),
+            content_type="application/json",
+        )
+        return self.mod.import_selected(request, conn=self.conn)
+
+    # resolve_under
+    def test_resolve_under_rejects_escapes(self):
+        from omero_biomero.utils import resolve_under
+
+        self.assertEqual(
+            resolve_under(self.base, "grpA/a.tif"),
+            os.path.join(self.base, "grpA", "a.tif"),
+        )
+        for bad in ("../x", "grpA/../../x", self.outside, "/etc/passwd", "a\x00b", ""):
+            with self.subTest(path=bad), self.assertRaises(ValueError):
+                resolve_under(self.base, bad)
+        with self.assertRaises(ValueError):
+            resolve_under(self.base, "secret.tif", root=os.path.join(self.base, "grpA"))
+
+    # get_folder_contents
+    def test_folder_listing_inside_group_folder_works(self):
+        result = self._folder("grpA")
+        self.assertEqual([c["id"] for c in result["contents"]], [os.path.join("grpA", "a.tif")])
+
+    def test_folder_listing_rejects_traversal_and_absolute_paths(self):
+        relative_outside = os.path.relpath(self.outside, self.base)
+        for item_id in (relative_outside, self.outside, "grpA/../" + relative_outside):
+            with self.subTest(item_id=item_id):
+                self.assertEqual(self._folder(item_id).status_code, 403)
+
+    def test_folder_listing_rejects_sibling_of_group_folder(self):
+        self.assertEqual(self._folder("secret.tif").status_code, 403)
+
+    def test_folder_listing_rejects_group_without_mapping(self):
+        self.assertEqual(self._folder("grpA", group=self.GROUP_UNMAPPED).status_code, 403)
+
+    def test_folder_listing_rejects_group_user_is_not_member_of(self):
+        self.assertEqual(self._folder("grpA", group=99).status_code, 403)
+
+    def test_root_listing_only_for_root_mapped_group(self):
+        self.assertEqual(self._folder(group=self.GROUP_A)["contents"], [])
+        names = {c["name"] for c in self._folder(group=self.GROUP_ROOT)["contents"]}
+        self.assertIn("secret.tif", names)
+
+    def test_folder_listing_rejects_symlink_out_of_group_folder(self):
+        link = os.path.join(self.base, "grpA", "link")
+        try:
+            os.symlink(self.outside, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symbolic links unavailable")
+        self.assertEqual(self._folder("grpA/link").status_code, 403)
+
+    def test_admin_may_browse_whole_mount(self):
+        self.conn.isAdmin.return_value = True
+        names = {c["name"] for c in self._folder(group=self.GROUP_UNMAPPED)["contents"]}
+        self.assertIn("grpA", names)
+
+    # import_selected
+    def test_import_inside_group_folder_creates_order(self):
+        response = self._import(["grpA/a.tif"])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.created[0]["Files"], [os.path.join(self.base, "grpA", "a.tif")])
+        self.conn.getObject.assert_called_with(
+            "Dataset", 5, opts={"omero.group": str(self.GROUP_A)}
+        )
+
+    def test_import_rejects_paths_outside_group_folder(self):
+        relative_outside = os.path.join(os.path.relpath(self.outside, self.base), "outside.tif")
+        for selected in (
+            [relative_outside],
+            [os.path.join(self.outside, "outside.tif")],
+            ["secret.tif"],
+            ["grpA/a.tif", "secret.tif"],
+            [{"localPath": "grpA/x.zarr", "uuid": "../../secret.tif"}],
+        ):
+            with self.subTest(selected=selected):
+                self.assertEqual(self._import(selected).status_code, 403)
+        self.assertEqual(self.created, [])
+
+    def test_import_rejects_group_without_mapping(self):
+        self.assertEqual(self._import(["grpA/a.tif"], group="U").status_code, 403)
+        self.assertEqual(self.created, [])
+
+    def test_import_requires_link_permission_on_destination(self):
+        self.conn.getObject.return_value.canLink.return_value = False
+        self.assertEqual(self._import(["grpA/a.tif"]).status_code, 403)
+        self.conn.getObject.return_value = None
+        self.assertEqual(self._import(["grpA/a.tif"]).status_code, 404)
+        self.assertEqual(self.created, [])
+
+    def test_nested_container_expansion_is_contained(self):
+        self.mod.UPLOADER_NESTED_FILE_EXTENSIONS = [".lif"]
+        opened = []
+        self.mod.extract_nested_leica_items = lambda path: opened.append(path) or []
+        relative_outside = os.path.join(os.path.relpath(self.outside, self.base), "x.lif")
+        with self.assertRaises(self.mod.PathNotAllowed):
+            self.mod.process_files(
+                [relative_outside], [("datasets", 1)], "A", "alice",
+                allowed_root=os.path.join(self.base, "grpA"),
+            )
+        self.assertEqual(opened, [])
+
+    # import_uploaded_file
+    def test_uploaded_file_name_must_not_contain_a_path(self):
+        tus_dest = os.path.join(self.base, "tus")
+        os.makedirs(os.path.join(tus_dest, "user_5"))
+        self.mod.UPLOADER_DESTINATION_DIR = tus_dest
+        self.conn.getUser.return_value.getId.return_value = 5
+        for filename in ("../../secret.tif", os.path.join(self.base, "secret.tif")):
+            with self.subTest(filename=filename):
+                request = self.factory.post(
+                    "/api/importer/import_uploaded_file/",
+                    data=json.dumps({"filename": filename, "datasetId": 1}),
+                    content_type="application/json",
+                )
+                response = self.mod.import_uploaded_file(request, conn=self.conn)
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.created, [])

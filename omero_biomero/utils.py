@@ -116,6 +116,74 @@ def build_extra_params(template_extra, uuid_value):
     return realized or None
 
 
+def is_within(path, root):
+    """Return whether ``path`` lies inside ``root`` (or is ``root`` itself).
+
+    The check holds both for the normalised paths and after resolving
+    symbolic links, so neither ``..`` segments nor a link pointing out of
+    ``root`` can escape it.
+    """
+    try:
+        for resolve in (os.path.abspath, os.path.realpath):
+            resolved_root = os.path.normcase(resolve(root))
+            resolved_path = os.path.normcase(resolve(path))
+            if os.path.commonpath([resolved_root, resolved_path]) != resolved_root:
+                return False
+    except (TypeError, ValueError, OSError):
+        return False
+    return True
+
+
+def resolve_under(base, relative_path, root=None):
+    """Join a client-supplied relative path onto ``base`` and contain it.
+
+    Args:
+        base: Directory the relative path is interpreted against.
+        relative_path: Untrusted path relative to ``base``.
+        root: Directory the result must stay inside; defaults to ``base``.
+
+    Returns:
+        The normalised absolute path. Symbolic links are not resolved in the
+        returned value, so stored paths keep their existing form.
+
+    Raises:
+        ValueError: If the path is empty, absolute, contains a NUL byte or
+            leaves ``root``.
+    """
+    if not isinstance(relative_path, str) or not relative_path:
+        raise ValueError("Path must be a non-empty string")
+    if "\x00" in relative_path:
+        raise ValueError("Path contains a NUL byte")
+    if (
+        os.path.isabs(relative_path)
+        or relative_path.startswith(("/", "\\"))
+        or os.path.splitdrive(relative_path)[0]
+    ):
+        raise ValueError("Path must be relative")
+
+    candidate = os.path.abspath(os.path.join(base, relative_path))
+    if not is_within(candidate, root if root is not None else base):
+        raise ValueError("Path is outside the allowed folder")
+    return candidate
+
+
+def safe_upload_filename(filename):
+    """Return the final name component of an uploaded file name.
+
+    Both ``/`` and ``\\`` count as separators, whatever the server platform,
+    because browsers on any platform may send either.
+
+    Raises:
+        ValueError: If no usable name remains.
+    """
+    if not isinstance(filename, str):
+        raise ValueError("Filename must be a string")
+    name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not name or name in {".", ".."} or "\x00" in name:
+        raise ValueError("Invalid filename")
+    return name
+
+
 def load_json_object(path, default=None):
     """Load a JSON object from disk, returning a default on errors."""
     if default is None:
@@ -170,14 +238,17 @@ def get_all_group_mappings(config_file_path=None, group_mappings_file_path=None)
     return merged
 
 
-def get_group_folder_path(group_id, base_dir=None, group_mappings_file_path=None):
+def get_group_folder_path(
+    group_id, base_dir=None, group_mappings_file_path=None, config_file_path=None
+):
     """Resolve the mapped filesystem folder for a group id."""
     if group_id is None:
         return None
 
     base_dir = base_dir or BASE_DIR
     mappings = get_all_group_mappings(
-        config_file_path=None, group_mappings_file_path=group_mappings_file_path
+        config_file_path=config_file_path,
+        group_mappings_file_path=group_mappings_file_path,
     )
     mapping = mappings.get(str(group_id)) or mappings.get(group_id)
 
@@ -230,7 +301,14 @@ def get_upload_storage_dir(
         )
         return default_dir
 
-    return os.path.join(group_folder_path, "uploads", username)
+    try:
+        return resolve_under(group_folder_path, os.path.join("uploads", username))
+    except ValueError:
+        logger.warning(
+            "Refusing upload folder for an unusable username %r; using default uploader destination",
+            username,
+        )
+        return default_dir
 
 
 def get_uploaded_file_candidates(
@@ -244,8 +322,14 @@ def get_uploaded_file_candidates(
     group_mappings_file_path=None,
     uploader_destination_dir=None,
 ):
-    """Return candidate file paths for an uploaded file, newest layout first."""
+    """Return candidate file paths for an uploaded file, newest layout first.
+
+    Raises:
+        ValueError: If ``filename`` is not a plain file name.
+    """
     uploader_destination_dir = uploader_destination_dir or UPLOADER_DESTINATION_DIR
+    if safe_upload_filename(filename) != filename:
+        raise ValueError("Filename must not contain a path")
 
     candidates = []
     primary_dir = get_upload_storage_dir(
@@ -258,11 +342,16 @@ def get_uploaded_file_candidates(
         uploader_destination_dir=uploader_destination_dir,
     )
 
-    for path in (
-        os.path.join(primary_dir, filename),
-        os.path.join(uploader_destination_dir, f"user_{user_id}", filename),
-        os.path.join(uploader_destination_dir, filename),
+    for directory in (
+        primary_dir,
+        os.path.join(uploader_destination_dir, f"user_{user_id}"),
+        uploader_destination_dir,
     ):
+        try:
+            path = resolve_under(directory, filename)
+        except ValueError:
+            # e.g. a symbolic link planted in the folder that points outside
+            continue
         if path not in candidates:
             candidates.append(path)
 

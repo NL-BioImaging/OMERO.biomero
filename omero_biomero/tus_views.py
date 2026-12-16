@@ -21,7 +21,15 @@ from .settings import (
     UPLOADER_CHUNKS_DIR,
     UPLOADER_DESTINATION_DIR,
 )
-from .utils import get_upload_storage_dir, get_group_folder_path, is_upload_to_group_folder_enabled
+from omeroweb.webclient.decorators import login_required
+
+from .utils import (
+    get_group_folder_path,
+    get_upload_storage_dir,
+    is_upload_to_group_folder_enabled,
+    is_within,
+    safe_upload_filename,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +80,8 @@ def _mkdir_traversable(path, boundary=None):
     """
     p = Path(path).resolve()
     boundary_p = Path(boundary).resolve() if boundary else None
+    if boundary_p is not None and boundary_p != p and boundary_p not in p.parents:
+        raise ValueError("Directory is outside its permission boundary")
 
     p.mkdir(parents=True, exist_ok=True)
 
@@ -139,6 +149,29 @@ def delete_metadata(resource_id):
         os.remove(meta_path)
 
 
+@login_required()
+def _session_upload_owner(request, requested_group_id=None, conn=None, **kwargs):
+    """Return the OMERO username and validated group id for a new upload.
+
+    The group comes from the client's upload metadata, so it is accepted only
+    when the session user is a member. Returns None for any other group.
+    """
+    owner = {"username": conn.getUser().getName(), "group_id": None}
+    if requested_group_id in (None, ""):
+        return owner
+    try:
+        group_id = int(requested_group_id)
+    except (TypeError, ValueError):
+        return None
+    if group_id not in {group.getId() for group in conn.getGroupsMemberOf()}:
+        return None
+    owner["group_id"] = group_id
+    return owner
+
+
+# CSRF: every state-changing TUS request needs a preflight from another
+# origin (custom Upload-Length/Upload-Offset headers or PATCH/DELETE), and
+# no Access-Control-Allow-Origin is sent, so other origins cannot use it.
 @method_decorator(csrf_exempt, name="dispatch")
 class TusUploadView(View):
     """
@@ -215,7 +248,6 @@ class TusUploadView(View):
         response["Tus-Version"] = self.TUS_VERSION
         response["Tus-Extension"] = self.TUS_EXTENSION
         response["Tus-Max-Size"] = str(self.TUS_MAX_SIZE)
-        response["Access-Control-Allow-Origin"] = "*"
         response["Access-Control-Allow-Methods"] = "POST, HEAD, PATCH, OPTIONS, DELETE"
         response["Access-Control-Allow-Headers"] = (
             "Tus-Resumable, Upload-Length, Upload-Metadata, "
@@ -250,7 +282,22 @@ class TusUploadView(View):
         # Parse metadata (filename, etc.)
         metadata_header = request.headers.get("Upload-Metadata", "")
         metadata = self._parse_metadata(metadata_header)
-        filename = metadata.get("filename", "unknown")
+        try:
+            filename = safe_upload_filename(metadata.get("filename") or "unknown")
+        except ValueError:
+            logger.warning("Refused upload file name %r", metadata.get("filename"))
+            return HttpResponse("Invalid filename", status=400)
+
+        owner = _session_upload_owner(request, metadata.get("groupId"))
+        if isinstance(owner, HttpResponse):
+            response = HttpResponse("Authentication required", status=401)
+            response["Tus-Resumable"] = self.TUS_VERSION
+            return response
+        if owner is None:
+            logger.warning(
+                "Refused upload for user %s to group %r", user_id, metadata.get("groupId")
+            )
+            return HttpResponse("Not a member of the requested group", status=403)
 
         # Generate unique resource ID
         resource_id = str(uuid.uuid4())
@@ -268,6 +315,9 @@ class TusUploadView(View):
             "metadata": metadata,
             "chunk_path": chunk_path,
             "user_id": user_id,
+            # Validated against the OMERO session; never read from metadata.
+            "username": owner["username"],
+            "group_id": owner["group_id"],
         }
         save_metadata(resource_id, meta)
 
@@ -279,7 +329,6 @@ class TusUploadView(View):
         response = HttpResponse(status=201)
         response["Location"] = location
         response["Tus-Resumable"] = self.TUS_VERSION
-        response["Access-Control-Allow-Origin"] = "*"
         response["Access-Control-Expose-Headers"] = "Location, Tus-Resumable"
         return response
 
@@ -305,7 +354,6 @@ class TusUploadView(View):
         response["Upload-Offset"] = str(meta["offset"])
         response["Upload-Length"] = str(meta["length"])
         response["Tus-Resumable"] = self.TUS_VERSION
-        response["Access-Control-Allow-Origin"] = "*"
         response["Access-Control-Expose-Headers"] = (
             "Upload-Offset, Upload-Length, Tus-Resumable"
         )
@@ -379,13 +427,15 @@ class TusUploadView(View):
             except OSError as e:
                 logger.error(f"Error finalizing upload {resource_id}: {e}")
                 return HttpResponse(f"Error finalizing upload: {e}", status=500)
+            except ValueError as e:
+                logger.warning(f"Refused destination for upload {resource_id}: {e}")
+                return HttpResponse("Error finalizing upload", status=500)
 
         response = HttpResponse(status=204)
         response["Upload-Offset"] = str(new_offset)
         response["Tus-Resumable"] = self.TUS_VERSION
         if final_filename:
             response["Upload-Filename"] = final_filename
-        response["Access-Control-Allow-Origin"] = "*"
         response["Access-Control-Expose-Headers"] = (
             "Upload-Offset, Tus-Resumable, Upload-Filename"
         )
@@ -448,11 +498,15 @@ class TusUploadView(View):
         ensure_chunk_directory()
 
         chunk_path = meta["chunk_path"]
-        filename = meta["filename"]
         user_id = meta.get("user_id", "unknown")
-        metadata = meta.get("metadata", {})
-        group_id = metadata.get("groupId")
-        username = metadata.get("username")
+        # Uploads created before validation have no username/group_id and
+        # fall back to the default per-user destination.
+        group_id = meta.get("group_id")
+        username = meta.get("username")
+        try:
+            filename = safe_upload_filename(meta["filename"])
+        except ValueError:
+            filename = "unknown"
 
         user_dest_dir = get_upload_storage_dir(
             user_id,
@@ -477,7 +531,7 @@ class TusUploadView(View):
                 base_dir=BASE_DIR,
                 group_mappings_file_path=GROUP_MAPPINGS_FILE_PATH,
             )
-            if group_folder_path and user_dest_dir.startswith(group_folder_path):
+            if group_folder_path and is_within(user_dest_dir, group_folder_path):
                 boundary = group_folder_path
 
         _mkdir_traversable(user_dest_dir, boundary=boundary)

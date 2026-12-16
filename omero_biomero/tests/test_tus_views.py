@@ -96,6 +96,26 @@ class TusViewsTestCase(TestCase):
         self.mod.CONFIG_FILE_PATH = self.tmp_config_path
         self.mod.GROUP_MAPPINGS_FILE_PATH = self.tmp_group_mappings_path
 
+        # The OMERO decorator is stubbed in tests; hand the session lookup a
+        # fake connection for user "alice", a member of group 17.
+        self.session_conn = self._fake_session_conn("alice", [17])
+        original_owner = self.mod._session_upload_owner
+        self.mod._session_upload_owner = lambda request, group_id=None: (
+            original_owner(request, group_id, conn=self.session_conn)
+        )
+
+    @staticmethod
+    def _fake_session_conn(username, group_ids):
+        conn = MagicMock()
+        conn.getUser.return_value.getName.return_value = username
+        groups = []
+        for group_id in group_ids:
+            group = MagicMock()
+            group.getId.return_value = group_id
+            groups.append(group)
+        conn.getGroupsMemberOf.return_value = groups
+        return conn
+
     def tearDown(self):
         """Clean up temporary directories."""
         shutil.rmtree(self.tmp_upload_dir, ignore_errors=True)
@@ -968,3 +988,93 @@ class TusHeadTests(TusViewsTestCase):
         response = view(request, resource_id=uuid.UUID(fake_id))
 
         self.assertEqual(response.status_code, 404)
+
+
+class TusUploadIdentityTests(TusViewsTestCase):
+    """Upload destinations come from the OMERO session, not from metadata."""
+
+    def _finish(self, resource_id, data=b"data", user_id=123):
+        request = self._make_request(
+            "PATCH",
+            f"/upload/{resource_id}",
+            data=data,
+            headers={"HTTP_UPLOAD_OFFSET": "0", "HTTP_TUS_RESUMABLE": "1.0.0"},
+            user_id=user_id,
+        )
+        return self.mod.TusUploadView.as_view()(
+            request, resource_id=uuid.UUID(resource_id)
+        )
+
+    def _files_under(self, root):
+        return {
+            os.path.relpath(os.path.join(directory, name), root)
+            for directory, _, names in os.walk(root)
+            for name in names
+        }
+
+    def test_upload_to_group_user_is_not_member_of_is_refused(self):
+        resource_id = self._create_upload(metadata={"groupId": "99", "username": "alice"})
+        self.assertIsNone(resource_id)
+        self.assertEqual(os.listdir(self.tmp_upload_dir), [])
+
+    def test_metadata_username_is_ignored(self):
+        self._write_uploader_config(upload_to_group_folder=True)
+        self._write_group_mappings({"17": {"folder": "grpA"}})
+        for username in ("bob", "../../escaped"):
+            with self.subTest(username=username):
+                resource_id = self._create_upload(
+                    filename=f"{len(username)}.tif",
+                    size=4,
+                    metadata={"groupId": "17", "username": username},
+                )
+                self.assertEqual(self._finish(resource_id).status_code, 204)
+                self.assertTrue(
+                    os.path.exists(
+                        os.path.join(
+                            self.tmp_base_dir, "grpA", "uploads", "alice",
+                            f"{len(username)}.tif",
+                        )
+                    )
+                )
+        self.assertFalse(os.path.exists(os.path.join(self.tmp_base_dir, "grpA", "uploads", "bob")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp_base_dir, "escaped")))
+
+    def test_filename_cannot_leave_the_upload_folder(self):
+        for filename in ("../../evil.tif", "..\\..\\evil.tif", "/tmp/evil.tif"):
+            with self.subTest(filename=filename):
+                resource_id = self._create_upload(filename=filename, size=4)
+                response = self._finish(resource_id)
+                self.assertEqual(response.status_code, 204)
+                self.assertTrue(response.get("Upload-Filename").startswith("evil"))
+        self.assertEqual(
+            self._files_under(self.tmp_dest_dir),
+            {
+                os.path.join("user_123", "evil.tif"),
+                os.path.join("user_123", "evil_1.tif"),
+                os.path.join("user_123", "evil_2.tif"),
+            },
+        )
+
+    def test_unusable_filename_is_refused(self):
+        self.assertIsNone(self._create_upload(filename="../.."))
+
+    def test_responses_do_not_allow_other_origins(self):
+        options = self.mod.TusUploadView.as_view()(
+            self._make_request("OPTIONS", authenticated=False)
+        )
+        resource_id = self._create_upload(size=4)
+        head = self.mod.TusUploadView.as_view()(
+            self._make_request("HEAD", f"/upload/{resource_id}"),
+            resource_id=uuid.UUID(resource_id),
+        )
+        patch_response = self._finish(resource_id)
+        for response in (options, head, patch_response):
+            self.assertNotIn("Access-Control-Allow-Origin", response)
+
+    def test_permission_walk_stops_at_boundary(self):
+        outside = tempfile.mkdtemp(prefix="tus_test_outside_")
+        self.addCleanup(shutil.rmtree, outside, True)
+        with self.assertRaises(ValueError):
+            self.mod._mkdir_traversable(
+                os.path.join(outside, "x"), boundary=self.tmp_base_dir
+            )

@@ -149,17 +149,17 @@ const DatasetSelectWithPopover = ({
       return `Projects cannot be selected. Select a ${allowedItemsText()}.`;
     }
     if (category === "datasets") {
-      return `Datasets cannot be selected for this output. Select a ${allowedItemsText()}.`;
+      return `Datasets cannot be selected here. Select a ${allowedItemsText()}.`;
     }
     if (category === "screens") {
       return allowedCategories.includes("plates")
         ? "Screens cannot be selected directly. Expand and select a plate."
-        : `Screens cannot be selected for this output. Select or create a ${allowedItemsText()}.`;
+        : `Screens cannot be selected here. Select or create a ${allowedItemsText()}.`;
     }
     if (category === "plates") {
       return allowedCategories.includes("plates")
         ? "Plate selection currently disabled."
-        : `Plates cannot be selected for this output. Select a ${allowedItemsText()}.`;
+        : `Plates cannot be selected here. Select a ${allowedItemsText()}.`;
     }
     if (category === "images") {
       return `Single images cannot be selected here. Select the ${allowedItemsText()} that contains them.`;

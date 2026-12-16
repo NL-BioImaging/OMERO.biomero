@@ -138,3 +138,15 @@ test("an image linked to two datasets keeps the dataset that is already selected
     message: expect.stringContaining('"Workshop cells"'),
   }));
 });
+
+test("a plate input picker says datasets cannot be selected without calling it an output", () => {
+  const { updateState, toaster } = renderPicker({ allowedCategories: ["plates"] });
+
+  fireEvent.click(screen.getByRole("button", { name: "Dataset node" }));
+
+  expect(updateState).not.toHaveBeenCalled();
+  expect(toaster.show).toHaveBeenCalledWith(expect.objectContaining({
+    intent: "warning",
+    message: "Datasets cannot be selected here. Select a plate.",
+  }));
+});

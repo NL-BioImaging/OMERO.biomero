@@ -259,7 +259,7 @@ const WorkflowInput = () => {
   const datasetByImageId = useMemo(() => {
     const map = {};
     (state.inputDatasets || []).forEach((ds) => {
-      workflowImages(state.omeroFileTreeData, state.inputContainerImages?.[ds.index])
+      workflowImages(state.omeroFileTreeData, state.inputContainerImages?.[ds.index]?.images)
         .forEach((img) => { map[img.id] = ds; });
     });
     return map;
@@ -268,7 +268,7 @@ const WorkflowInput = () => {
   // Show the images of the selected datasets/plates, plus those of a reused run
   useEffect(() => {
     const selectedImages = (state.inputDatasets || []).flatMap((ds) =>
-      workflowImages(state.omeroFileTreeData, state.inputContainerImages?.[ds.index]));
+      workflowImages(state.omeroFileTreeData, state.inputContainerImages?.[ds.index]?.images));
     const images = [...new Map([...(state.historicalInputImages || []), ...selectedImages]
       .map(image => [image.id, image])).values()];
     updateState({ images });
@@ -276,6 +276,8 @@ const WorkflowInput = () => {
 
   // Load the full image list of each newly selected dataset/plate and forget
   // the lists of deselected ones, so selecting a dataset again reloads it.
+  // Runs only when the selection changes: the loader's own writes to
+  // inputContainerImages must not start another load.
   useEffect(() => {
     const loaded = state.inputContainerImages || {};
     const selected = state.inputDatasets || [];

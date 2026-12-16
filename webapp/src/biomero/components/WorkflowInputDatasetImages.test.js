@@ -47,24 +47,25 @@ test("loads all images of a selected dataset even after the tree loaded its firs
 });
 
 test("uses the full image list of a selected dataset, not the tree's first page", () => {
-  const { updateState } = renderInput({ inputContainerImages: { [dataset.index]: images } });
+  const { updateState } = renderInput({ inputContainerImages: { [dataset.index]: { images, status: "complete" } } });
 
   expect(lastImagesUpdate(updateState)).toHaveLength(DATASET_SIZE);
 });
 
 test("does not load a dataset again while its images are loaded or loading", () => {
-  const { loadImagesForDataset } = renderInput({ inputContainerImages: { [dataset.index]: [] } });
+  const { loadImagesForDataset } = renderInput({ inputContainerImages: { [dataset.index]: { images: [], status: "loading" } } });
 
   expect(loadImagesForDataset).not.toHaveBeenCalled();
 });
 
 test("forgets the image list of a dataset that is no longer selected", () => {
-  const otherList = [{ id: 9001, name: "Other" }];
+  const selectedEntry = { images, status: "complete" };
+  const otherEntry = { images: [{ id: 9001, name: "Other" }], status: "complete" };
   const { updateState } = renderInput({
-    inputContainerImages: { [dataset.index]: images, "dataset-9": otherList },
+    inputContainerImages: { [dataset.index]: selectedEntry, "dataset-9": otherEntry },
   });
 
   const pruning = updateState.mock.calls.map(([change]) => change).find((change) => typeof change === "function");
-  expect(pruning({ inputContainerImages: { [dataset.index]: images, "dataset-9": otherList } }))
-    .toEqual({ inputContainerImages: { [dataset.index]: images } });
+  expect(pruning({ inputContainerImages: { [dataset.index]: selectedEntry, "dataset-9": otherEntry } }))
+    .toEqual({ inputContainerImages: { [dataset.index]: selectedEntry } });
 });

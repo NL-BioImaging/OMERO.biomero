@@ -12,6 +12,7 @@ import {
   postConfig,
   postUpload,
   fetchThumbnails,
+  fetchAllContainerImages,
   fetchPlateGridData,
   createContainer,
   fetchGroupMappings,
@@ -21,7 +22,11 @@ import {
 import { getDjangoConstants } from "./constants";
 import { transformStructure, extractGroups } from "./utils";
 import { historyParametersUnchanged } from "./biomero/runHistory";
-import { fetchContainerImages } from "./biomero/components/workflowImageCache";
+import {
+  CONTAINER_IMAGES_COMPLETE,
+  CONTAINER_IMAGES_FAILED,
+  CONTAINER_IMAGES_LOADING,
+} from "./biomero/components/workflowImageCache";
 import { OverlayToaster, Position, Callout, Collapse, Divider, Icon } from "@blueprintjs/core";
 
 // Fields that are infrastructure/output config, not workflow-specific parameters
@@ -296,38 +301,49 @@ export const AppProvider = ({ children }) => {
   };
 
   // Loads every image of a dataset or plate selected as workflow input into
-  // inputContainerImages, keyed like the tree. The tree itself is left alone:
-  // it shows only the first page of a dataset, so it is never the input list.
+  // inputContainerImages, keyed like the tree, with a loading, complete or
+  // failed status. The tree itself is left alone: it shows only the first page
+  // of a dataset, so it is never the input list.
   const loadImagesForDataset = async ({ dataset, group = -1 }) => {
     const { index } = dataset;
-    const storeImages = (images) => setState(prev => ({
-      ...prev,
-      inputContainerImages: {
-        ...prev.inputContainerImages,
-        [index]: images.map((image) => ({ ...image, source: "omero" })),
-      },
-    }));
-    const dropImages = () => setState(prev => {
-      const { [index]: _dropped, ...remaining } = prev.inputContainerImages || {};
-      return { ...prev, inputContainerImages: remaining };
+    // Deselecting a container removes its entry; a late page must not restore it.
+    const storeImages = (images, status) => setState(prev => {
+      if (!(index in (prev.inputContainerImages || {}))) return prev;
+      return {
+        ...prev,
+        inputContainerImages: {
+          ...prev.inputContainerImages,
+          [index]: { images: images.map((image) => ({ ...image, source: "omero" })), status },
+        },
+      };
     });
 
     setLoading(true);
     setError(null);
-    // An empty entry marks the list as loading, so it is not requested twice.
-    storeImages([]);
+    // The entry marks the list as loading, so it is not requested twice.
+    setState(prev => ({
+      ...prev,
+      inputContainerImages: {
+        ...prev.inputContainerImages,
+        [index]: { images: [], status: CONTAINER_IMAGES_LOADING },
+      },
+    }));
     try {
-      const images = await fetchContainerImages(dataset, { group, onPage: storeImages });
-      storeImages(images);
+      const images = await fetchAllContainerImages(dataset, {
+        group,
+        onPage: (partial) => storeImages(partial, CONTAINER_IMAGES_LOADING),
+      });
+      storeImages(images, CONTAINER_IMAGES_COMPLETE);
       if (index.startsWith("plate-")) loadThumbnails(images.map((image) => image.id));
     } catch (err) {
       // A partial list would silently run the workflow on a subset of the images.
-      dropImages();
+      storeImages([], CONTAINER_IMAGES_FAILED);
       setError(err.message);
       toaster?.show({
         intent: "danger",
         icon: "error",
-        message: `Could not load all images of "${dataset.data}": ${err.message}`,
+        message: `Could not load all images of "${dataset.data}": ${err.message}. ` +
+          "Remove it from the selection and select it again to retry.",
       });
     } finally {
       setLoading(false);

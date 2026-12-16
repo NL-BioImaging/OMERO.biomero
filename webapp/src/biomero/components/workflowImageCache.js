@@ -1,6 +1,4 @@
-import { fetchImages, fetchPlateImages } from '../../apiService';
-
-// Shared browser children are keys; older workflow caches contain objects.
+// Shared browser children are keys; workflow image lists contain objects.
 export function workflowImages(tree, children = []) {
   return children.flatMap((child) => {
     const image = typeof child === 'string' ? tree[child] : child;
@@ -16,30 +14,16 @@ export function reconcileImageSelection(selected, available) {
   return selected.length && !valid.length ? available : valid;
 }
 
-// The OMERO tree shows only the first page of a dataset's images. A workflow
-// must run on every image of a selected dataset or plate, so fetch the whole
-// list from the server. A short or empty page ends a dataset; a page with no
-// new images means the server ignores paging. onPage receives the list so far.
-export async function fetchContainerImages(container, { group = -1, onPage } = {}) {
-  const [type, rawId] = container.index.split('-');
-  const id = parseInt(rawId, 10);
-  if (type === 'plate') {
-    const images = await fetchPlateImages(id);
-    onPage?.(images);
-    return images;
-  }
-  if (type !== 'dataset') return [];
+// Statuses of an entry in inputContainerImages.
+export const CONTAINER_IMAGES_LOADING = 'loading';
+export const CONTAINER_IMAGES_COMPLETE = 'complete';
+export const CONTAINER_IMAGES_FAILED = 'failed';
 
-  const imagesById = new Map();
-  let firstPageSize = 0;
-  for (let page = 1; ; page += 1) {
-    const pageImages = await fetchImages(id, page, false, false, group);
-    const knownCount = imagesById.size;
-    pageImages.forEach((image) => imagesById.set(image.id, image));
-    if (page === 1) firstPageSize = pageImages.length;
-    if (imagesById.size > knownCount) onPage?.([...imagesById.values()]);
-    const isLastPage = pageImages.length === 0 || pageImages.length < firstPageSize;
-    if (isLastPage || imagesById.size === knownCount) break;
-  }
-  return [...imagesById.values()];
+// Combined status of the image lists of the selected datasets and plates.
+// Anything short of complete means the input list may be a subset.
+export function inputImagesStatus(inputDatasets = [], inputContainerImages = {}) {
+  const statuses = inputDatasets.map((container) => inputContainerImages[container.index]?.status);
+  if (statuses.includes(CONTAINER_IMAGES_FAILED)) return CONTAINER_IMAGES_FAILED;
+  if (statuses.some((status) => status !== CONTAINER_IMAGES_COMPLETE)) return CONTAINER_IMAGES_LOADING;
+  return CONTAINER_IMAGES_COMPLETE;
 }

@@ -21,7 +21,12 @@ from .settings import (
     UPLOADER_CHUNKS_DIR,
     UPLOADER_DESTINATION_DIR,
 )
-from .utils import get_upload_storage_dir, get_group_folder_path, is_upload_to_group_folder_enabled
+from .utils import (
+    MissingGroupFolderError,
+    get_group_folder_path,
+    get_upload_storage_dir,
+    is_upload_to_group_folder_enabled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -252,12 +257,26 @@ class TusUploadView(View):
         metadata = self._parse_metadata(metadata_header)
         filename = metadata.get("filename", "unknown")
 
+        # Refuse before any data is sent when the file could not be stored
+        # where the importer reads it (see get_upload_storage_dir).
+        try:
+            self._resolve_destination(user_id, metadata)
+        except MissingGroupFolderError as e:
+            logger.warning(
+                "Refused upload of %s for user %s in group %s: %s",
+                filename,
+                user_id,
+                metadata.get("groupId"),
+                e,
+            )
+            return self._refusal(e)
+
         # Generate unique resource ID
         resource_id = str(uuid.uuid4())
 
         # Create empty file for chunks
         chunk_path = os.path.join(UPLOADER_CHUNKS_DIR, resource_id)
-        with open(chunk_path, "wb") as f:
+        with open(chunk_path, "wb"):
             pass  # Create empty file
 
         # Store metadata to file (including user ID for ownership verification)
@@ -373,6 +392,12 @@ class TusUploadView(View):
         if new_offset >= meta["length"]:
             try:
                 final_filename = self._finalize_upload(resource_id, meta)
+            except MissingGroupFolderError as e:
+                # The group's mapping or the setting changed during the upload.
+                logger.warning(
+                    "Refused to finalize upload %s: %s", resource_id, e
+                )
+                return self._refusal(e)
             except PermissionError as e:
                 logger.error(f"Permission denied finalizing upload {resource_id}: {e}")
                 return HttpResponse(f"Permission denied: {e}", status=403)
@@ -443,6 +468,24 @@ class TusUploadView(View):
 
         return metadata
 
+    def _resolve_destination(self, user_id, metadata):
+        """Return the upload's destination directory; may raise MissingGroupFolderError."""
+        return get_upload_storage_dir(
+            user_id,
+            username=metadata.get("username"),
+            group_id=metadata.get("groupId"),
+            base_dir=BASE_DIR,
+            config_file_path=CONFIG_FILE_PATH,
+            group_mappings_file_path=GROUP_MAPPINGS_FILE_PATH,
+            uploader_destination_dir=UPLOADER_DESTINATION_DIR,
+        )
+
+    def _refusal(self, error):
+        """403 response for an upload the server will not store."""
+        response = HttpResponse(str(error), status=403)
+        response["Tus-Resumable"] = self.TUS_VERSION
+        return response
+
     def _finalize_upload(self, resource_id, meta):
         """Move completed upload to user-specific destination directory."""
         ensure_chunk_directory()
@@ -454,15 +497,7 @@ class TusUploadView(View):
         group_id = metadata.get("groupId")
         username = metadata.get("username")
 
-        user_dest_dir = get_upload_storage_dir(
-            user_id,
-            username=username,
-            group_id=group_id,
-            base_dir=BASE_DIR,
-            config_file_path=CONFIG_FILE_PATH,
-            group_mappings_file_path=GROUP_MAPPINGS_FILE_PATH,
-            uploader_destination_dir=UPLOADER_DESTINATION_DIR,
-        )
+        user_dest_dir = self._resolve_destination(user_id, metadata)
 
         # Determine a safe boundary for self-healing permissions: never
         # chmod a group's pre-existing, externally-managed mapped folder

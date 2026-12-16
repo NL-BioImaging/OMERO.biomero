@@ -326,6 +326,7 @@ class TusOwnershipTests(TusViewsTestCase):
 class TusDestinationTests(TusViewsTestCase):
     def test_create_upload_does_not_require_shared_destination_when_group_folder_enabled(self):
         self._write_uploader_config(upload_to_group_folder=True)
+        self._write_group_mappings({"17": {"folder": "grpA", "groupName": "Group A"}})
         shutil.rmtree(self.tmp_dest_dir)
 
         resource_id = self._create_upload(
@@ -375,6 +376,89 @@ class TusDestinationTests(TusViewsTestCase):
             os.path.exists(
                 os.path.join(self.tmp_dest_dir, "user_123", "grouped.tif")
             )
+        )
+
+    def _post_upload(self, metadata):
+        """POST a 4-byte upload with metadata; return the response."""
+        import base64
+
+        encoded = {"filename": "grouped.tif", **metadata}
+        header = ",".join(
+            f"{key} {base64.b64encode(str(value).encode()).decode()}"
+            for key, value in encoded.items()
+        )
+        request = self._make_request(
+            "POST",
+            "/upload/",
+            headers={
+                "HTTP_UPLOAD_LENGTH": "4",
+                "HTTP_UPLOAD_METADATA": header,
+                "HTTP_TUS_RESUMABLE": "1.0.0",
+            },
+            user_id=123,
+        )
+        return self.mod.TusUploadView.as_view()(request)
+
+    def _patch_all(self, resource_id):
+        request = self._make_request(
+            "PATCH",
+            f"/upload/{resource_id}",
+            data=b"data",
+            headers={"HTTP_UPLOAD_OFFSET": "0", "HTTP_TUS_RESUMABLE": "1.0.0"},
+            user_id=123,
+        )
+        view = self.mod.TusUploadView.as_view()
+        return view(request, resource_id=uuid.UUID(resource_id))
+
+    def test_create_upload_refused_when_group_has_no_folder(self):
+        self._write_uploader_config(upload_to_group_folder=True)
+        self._write_group_mappings({"99": {"folder": "other", "groupName": "Other"}})
+
+        response = self._post_upload({"groupId": "17", "username": "alice"})
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("selected group has none", response.content.decode())
+        self.assertEqual(response.get("Tus-Resumable"), "1.0.0")
+        self.assertIsNone(response.get("Location"))
+        self.assertEqual(os.listdir(self.tmp_upload_dir), [])
+
+    def test_create_upload_refused_when_group_folder_enabled_without_group(self):
+        self._write_uploader_config(upload_to_group_folder=True)
+        self._write_group_mappings({"17": {"folder": "grpA", "groupName": "Group A"}})
+
+        response = self._post_upload({"groupId": "", "username": "alice"})
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(os.listdir(self.tmp_upload_dir), [])
+
+    def test_upload_without_group_folder_setting_uses_default_destination(self):
+        self._write_uploader_config(upload_to_group_folder=False)
+
+        response = self._post_upload({"groupId": "17", "username": "alice"})
+        self.assertEqual(response.status_code, 201)
+        resource_id = response["Location"].rstrip("/").split("/")[-1]
+
+        response = self._patch_all(resource_id)
+
+        self.assertEqual(response.status_code, 204)
+        self.assertTrue(
+            os.path.exists(os.path.join(self.tmp_dest_dir, "user_123", "grouped.tif"))
+        )
+
+    def test_finalize_refused_when_group_folder_mapping_removed_during_upload(self):
+        self._write_uploader_config(upload_to_group_folder=True)
+        self._write_group_mappings({"17": {"folder": "grpA", "groupName": "Group A"}})
+        response = self._post_upload({"groupId": "17", "username": "alice"})
+        self.assertEqual(response.status_code, 201)
+        resource_id = response["Location"].rstrip("/").split("/")[-1]
+        self._write_group_mappings({})
+
+        response = self._patch_all(resource_id)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("selected group has none", response.content.decode())
+        self.assertFalse(
+            os.path.exists(os.path.join(self.tmp_dest_dir, "user_123", "grouped.tif"))
         )
 
     def test_patch_owner_can_upload(self):

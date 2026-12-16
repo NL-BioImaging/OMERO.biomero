@@ -269,9 +269,13 @@ def get_uploaded_file_candidates(
             group_mappings_file_path=group_mappings_file_path,
             uploader_destination_dir=uploader_destination_dir,
         )
-    except MissingGroupFolderError:
+    except MissingGroupFolderError as e:
         # No current upload can be in a group folder that does not exist;
         # files uploaded before the setting was on are still found below.
+        logger.debug(
+            f"Skipping the group folder when looking for {filename} "
+            f"(group {group_id}): {e}"
+        )
         primary_dir = None
 
     paths = [

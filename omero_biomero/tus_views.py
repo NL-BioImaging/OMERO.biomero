@@ -263,11 +263,8 @@ class TusUploadView(View):
             self._resolve_destination(user_id, metadata)
         except MissingGroupFolderError as e:
             logger.warning(
-                "Refused upload of %s for user %s in group %s: %s",
-                filename,
-                user_id,
-                metadata.get("groupId"),
-                e,
+                f"Refused upload of {filename} for user {user_id} "
+                f"in group {metadata.get('groupId')}: {e}"
             )
             return self._refusal(e)
 
@@ -394,9 +391,12 @@ class TusUploadView(View):
                 final_filename = self._finalize_upload(resource_id, meta)
             except MissingGroupFolderError as e:
                 # The group's mapping or the setting changed during the upload.
+                # Discard it: a kept complete upload would make a retry
+                # "resume" without sending data and skip the refusal.
                 logger.warning(
-                    "Refused to finalize upload %s: %s", resource_id, e
+                    f"Refused to finalize upload {resource_id}, discarding it: {e}"
                 )
+                self._discard_upload(resource_id, meta)
                 return self._refusal(e)
             except PermissionError as e:
                 logger.error(f"Permission denied finalizing upload {resource_id}: {e}")
@@ -434,12 +434,7 @@ class TusUploadView(View):
         if ownership_error:
             return ownership_error
 
-        chunk_path = meta["chunk_path"]
-
-        if os.path.exists(chunk_path):
-            os.remove(chunk_path)
-
-        delete_metadata(resource_id)
+        self._discard_upload(resource_id, meta)
 
         logger.info(f"TUS upload {resource_id} cancelled/deleted")
 
@@ -468,6 +463,13 @@ class TusUploadView(View):
 
         return metadata
 
+    def _discard_upload(self, resource_id, meta):
+        """Remove an upload's chunk file and metadata."""
+        chunk_path = meta["chunk_path"]
+        if os.path.exists(chunk_path):
+            os.remove(chunk_path)
+        delete_metadata(resource_id)
+
     def _resolve_destination(self, user_id, metadata):
         """Return the upload's destination directory; may raise MissingGroupFolderError."""
         return get_upload_storage_dir(
@@ -494,8 +496,6 @@ class TusUploadView(View):
         filename = meta["filename"]
         user_id = meta.get("user_id", "unknown")
         metadata = meta.get("metadata", {})
-        group_id = metadata.get("groupId")
-        username = metadata.get("username")
 
         user_dest_dir = self._resolve_destination(user_id, metadata)
 
@@ -506,14 +506,13 @@ class TusUploadView(View):
         # (non-group) destination, everything from UPLOADER_DESTINATION_DIR
         # downward is exclusively ours.
         boundary = os.path.dirname(UPLOADER_DESTINATION_DIR)
-        if is_upload_to_group_folder_enabled(CONFIG_FILE_PATH) and username and group_id is not None:
-            group_folder_path = get_group_folder_path(
-                group_id,
+        if is_upload_to_group_folder_enabled(CONFIG_FILE_PATH):
+            # _resolve_destination succeeded, so the group has a mapped folder.
+            boundary = get_group_folder_path(
+                metadata.get("groupId"),
                 base_dir=BASE_DIR,
                 group_mappings_file_path=GROUP_MAPPINGS_FILE_PATH,
-            )
-            if group_folder_path and user_dest_dir.startswith(group_folder_path):
-                boundary = group_folder_path
+            ) or boundary
 
         _mkdir_traversable(user_dest_dir, boundary=boundary)
 

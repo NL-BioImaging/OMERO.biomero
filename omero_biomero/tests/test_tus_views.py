@@ -173,20 +173,15 @@ class TusViewsTestCase(TestCase):
 
         return request
 
-    def _create_upload(self, filename="test.tif", size=1000, user_id=123, metadata=None):
-        """Helper to create an upload and return the resource ID."""
+    def _post_upload(self, filename="test.tif", size=1000, user_id=123, metadata=None):
+        """POST an upload creation request; return the response."""
         import base64
 
-        metadata = metadata or {}
-        encoded_metadata = {
-            "filename": base64.b64encode(filename.encode()).decode(),
-        }
-        for key, value in metadata.items():
-            encoded_metadata[key] = base64.b64encode(str(value).encode()).decode()
+        encoded = {"filename": filename, **(metadata or {})}
         metadata_header = ",".join(
-            f"{key} {value}" for key, value in encoded_metadata.items()
+            f"{key} {base64.b64encode(str(value).encode()).decode()}"
+            for key, value in encoded.items()
         )
-
         request = self._make_request(
             "POST",
             "/upload/",
@@ -197,9 +192,11 @@ class TusViewsTestCase(TestCase):
             },
             user_id=user_id,
         )
+        return self.mod.TusUploadView.as_view()(request)
 
-        view = self.mod.TusUploadView.as_view()
-        response = view(request)
+    def _create_upload(self, filename="test.tif", size=1000, user_id=123, metadata=None):
+        """Helper to create an upload and return the resource ID."""
+        response = self._post_upload(filename, size, user_id, metadata)
 
         if response.status_code == 201:
             location = response.get("Location", "")
@@ -378,27 +375,6 @@ class TusDestinationTests(TusViewsTestCase):
             )
         )
 
-    def _post_upload(self, metadata):
-        """POST a 4-byte upload with metadata; return the response."""
-        import base64
-
-        encoded = {"filename": "grouped.tif", **metadata}
-        header = ",".join(
-            f"{key} {base64.b64encode(str(value).encode()).decode()}"
-            for key, value in encoded.items()
-        )
-        request = self._make_request(
-            "POST",
-            "/upload/",
-            headers={
-                "HTTP_UPLOAD_LENGTH": "4",
-                "HTTP_UPLOAD_METADATA": header,
-                "HTTP_TUS_RESUMABLE": "1.0.0",
-            },
-            user_id=123,
-        )
-        return self.mod.TusUploadView.as_view()(request)
-
     def _patch_all(self, resource_id):
         request = self._make_request(
             "PATCH",
@@ -414,7 +390,7 @@ class TusDestinationTests(TusViewsTestCase):
         self._write_uploader_config(upload_to_group_folder=True)
         self._write_group_mappings({"99": {"folder": "other", "groupName": "Other"}})
 
-        response = self._post_upload({"groupId": "17", "username": "alice"})
+        response = self._post_upload("grouped.tif", 4, metadata={"groupId": "17", "username": "alice"})
 
         self.assertEqual(response.status_code, 403)
         self.assertIn("selected group has none", response.content.decode())
@@ -426,7 +402,7 @@ class TusDestinationTests(TusViewsTestCase):
         self._write_uploader_config(upload_to_group_folder=True)
         self._write_group_mappings({"17": {"folder": "grpA", "groupName": "Group A"}})
 
-        response = self._post_upload({"groupId": "", "username": "alice"})
+        response = self._post_upload("grouped.tif", 4, metadata={"groupId": "", "username": "alice"})
 
         self.assertEqual(response.status_code, 403)
         self.assertEqual(os.listdir(self.tmp_upload_dir), [])
@@ -434,7 +410,7 @@ class TusDestinationTests(TusViewsTestCase):
     def test_upload_without_group_folder_setting_uses_default_destination(self):
         self._write_uploader_config(upload_to_group_folder=False)
 
-        response = self._post_upload({"groupId": "17", "username": "alice"})
+        response = self._post_upload("grouped.tif", 4, metadata={"groupId": "17", "username": "alice"})
         self.assertEqual(response.status_code, 201)
         resource_id = response["Location"].rstrip("/").split("/")[-1]
 
@@ -448,7 +424,7 @@ class TusDestinationTests(TusViewsTestCase):
     def test_finalize_refused_when_group_folder_mapping_removed_during_upload(self):
         self._write_uploader_config(upload_to_group_folder=True)
         self._write_group_mappings({"17": {"folder": "grpA", "groupName": "Group A"}})
-        response = self._post_upload({"groupId": "17", "username": "alice"})
+        response = self._post_upload("grouped.tif", 4, metadata={"groupId": "17", "username": "alice"})
         self.assertEqual(response.status_code, 201)
         resource_id = response["Location"].rstrip("/").split("/")[-1]
         self._write_group_mappings({})
@@ -460,6 +436,13 @@ class TusDestinationTests(TusViewsTestCase):
         self.assertFalse(
             os.path.exists(os.path.join(self.tmp_dest_dir, "user_123", "grouped.tif"))
         )
+        # Discarded, so a retry starts a new upload and meets the refusal.
+        self.assertEqual(os.listdir(self.tmp_upload_dir), [])
+        head = self._make_request("HEAD", f"/upload/{resource_id}", user_id=123)
+        response = self.mod.TusUploadView.as_view()(
+            head, resource_id=uuid.UUID(resource_id)
+        )
+        self.assertEqual(response.status_code, 404)
 
     def test_patch_owner_can_upload(self):
         """Owner should be able to upload chunks."""

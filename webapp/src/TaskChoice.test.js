@@ -69,6 +69,13 @@ test.each([
   expect(screen.getByRole("button", { current: "page" })).toHaveAccessibleName(navButton);
 });
 
+test("the choice skips loading the config when no card depends on the uploader", () => {
+  enableApps({ ANALYZER_ENABLED: true, DATA_ANALYSIS_ENABLED: true });
+  renderAt("/");
+  expect(screen.getByText("What would you like to do?")).toBeInTheDocument();
+  expect(mockLoadBiomeroConfig).not.toHaveBeenCalled();
+});
+
 test("only the active app gets a filled primary navbar button", () => {
   renderAt("/?tab=biomero");
   const active = screen.getByRole("button", { name: "Analyze", exact: true });

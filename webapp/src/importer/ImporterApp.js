@@ -26,9 +26,9 @@ import { configFlagEnabled } from "../utils";
 const ASK_FOR_GROUP_FOLDER =
   "Switch to a different group, or ask your OMERO administrator to add a " +
   "group folder mapping for this group.";
-export const NO_IMPORT_FOLDER_WARNING =
+const NO_IMPORT_FOLDER_WARNING =
   `The currently selected group has no group folder to import from. ${ASK_FOR_GROUP_FOLDER}`;
-export const NO_UPLOAD_FOLDER_WARNING =
+const NO_UPLOAD_FOLDER_WARNING =
   `Uploads are saved in the group folder, but the currently selected group has none. ${ASK_FOR_GROUP_FOLDER}`;
 
 

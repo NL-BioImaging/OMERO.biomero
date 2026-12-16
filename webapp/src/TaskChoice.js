@@ -29,11 +29,12 @@ const TaskChoice = ({ apps, onChoose }) => {
   // The uploader setting lives in biomero-config.json, not in WEBCLIENT.UI.
   const { state, loadBiomeroConfig } = useAppContext();
   const uploaderEnabled = configFlagEnabled(state.config?.UPLOADER?.enabled);
+  const needsUploaderSetting = apps.some((app) => app.uploadDescription);
 
   useEffect(() => {
-    loadBiomeroConfig();
+    if (needsUploaderSetting) loadBiomeroConfig();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [needsUploaderSetting]);
 
   return (
     <div className="p-6 max-w-5xl mx-auto">

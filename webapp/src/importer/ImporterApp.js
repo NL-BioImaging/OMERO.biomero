@@ -158,6 +158,13 @@ const ImporterApp = () => {
     state.config?.UPLOADER?.upload_to_group_folder === true ||
     state.config?.UPLOADER?.upload_to_group_folder === "True";
 
+  // Offer only the groups the import endpoints accept; for an administrator
+  // the webclient list in state.user.groups also holds every other group.
+  const importGroups = state.user.member_of_groups;
+  const activeImportGroup = importGroups.find(
+    (group) => group.id === state.user.active_group_id
+  );
+
   const getCurrentGroupFolder = () => {
     const activeGroupId = state.user.active_group_id;
     const mapping = state.groupFolderMappings[activeGroupId];
@@ -403,8 +410,7 @@ const ImporterApp = () => {
     const uploadData = {
       selectedLocal,
       selectedOmero,
-      group: state.user.groups.find((g) => g.id === state.user.active_group_id)
-        ?.name,
+      group: activeImportGroup.name,
     };
 
     try {
@@ -686,10 +692,6 @@ const ImporterApp = () => {
       datasetType = datasetType.charAt(0).toUpperCase() + datasetType.slice(1);
     }
 
-    const groupName = state.user.groups.find(
-      (g) => g.id === state.user.active_group_id
-    )?.name;
-
     return (
       <div className="h-full">
         <div className="mb-4">
@@ -783,7 +785,7 @@ const ImporterApp = () => {
             <ResumableUploader
               datasetId={datasetId}
               datasetType={datasetType}
-              group={groupName}
+              group={activeImportGroup.name}
               groupId={state.user.active_group_id}
             />
           )}
@@ -1022,15 +1024,24 @@ const ImporterApp = () => {
     );
   };
 
+  // Shown instead of the Import and Upload panels, which create containers
+  // and import into the active group.
+  const renderNotMemberWarning = () => (
+    <Callout intent="warning" icon="warning-sign">
+      You are not a member of the active group, so you cannot import into it. Select one of your groups above.
+    </Callout>
+  );
+
+  const renderImportGroupPanel = (renderPanel) =>
+    activeImportGroup ? renderPanel() : renderNotMemberWarning();
+
   return (
     <div className="h-[calc(100vh-85px)] overflow-y-auto focus:outline-none focus:ring-0">
       <div className="p-4">
-        {state?.user?.groups && (
-          <div className="flex items-center">
-            <span className="text-base mr-4">Select group</span>
-            <GroupSelect />
-          </div>
-        )}
+        <div className="flex items-center">
+          <span className="text-base mr-4">Select group</span>
+          <GroupSelect groups={importGroups} />
+        </div>
       </div>
 
       <div className="p-4 overflow-hidden">
@@ -1044,7 +1055,7 @@ const ImporterApp = () => {
             id="Import"
             title="Import"
             icon="upload"
-            panel={loadedTabs.Import ? renderImportPanel() : null}
+            panel={loadedTabs.Import ? renderImportGroupPanel(renderImportPanel) : null}
             className="focus:outline-none focus:ring-0"
           />
 
@@ -1053,7 +1064,7 @@ const ImporterApp = () => {
               id="Upload"
               title="Upload"
               icon="cloud-upload"
-              panel={loadedTabs.Upload ? renderUploadPanel() : null}
+              panel={loadedTabs.Upload ? renderImportGroupPanel(renderUploadPanel) : null}
               className="focus:outline-none focus:ring-0"
             />
           )}

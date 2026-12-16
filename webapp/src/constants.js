@@ -11,7 +11,7 @@ export const getDjangoConstants = () => {
     USER: WEBCLIENT.USER,
     active_user: WEBCLIENT.active_user,
     username: WEBCLIENT.USER.username,
-    member_of_groups: WEBCLIENT.member_of_groups,
+    member_of_groups: WEBCLIENT.member_of_groups || [], // Groups the user may import into
     isAdmin: WEBCLIENT.isAdmin,
     CAN_CREATE: WEBCLIENT.CAN_CREATE,
     current_admin_privileges: WEBCLIENT.current_admin_privileges,

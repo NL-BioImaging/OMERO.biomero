@@ -78,14 +78,87 @@ class AdminConfigTests(TestCase):
     def tearDown(self):  # cleanup
         shutil.rmtree(self._tmpdir, ignore_errors=True)
 
-    def test_get_unauthorized(self):
-        view = _raw_admin_config()
-        request = SimpleNamespace(method="GET")
-        resp = view(request, conn=_fake_conn(is_admin=False))
-        self.assertIsInstance(resp, JsonResponse)
-        self.assertEqual(resp.status_code, 403)
-        data = json.loads(resp.content)
-        self.assertEqual(data["error"], "Unauthorized request")
+    def _get_as_non_admin(self, json_config_path, ini_text=""):
+        parser = configparser.ConfigParser(allow_no_value=True)
+        parser.read_string(ini_text)
+
+        class StubSlurm:
+            @classmethod
+            def load_config(cls):
+                return parser
+
+        with patch("omero_biomero.admin_views.SlurmClient", StubSlurm), patch(
+            "omero_biomero.admin_views.CONFIG_FILE_PATH", str(json_config_path)
+        ):
+            return _raw_admin_config()(
+                SimpleNamespace(method="GET"),
+                conn=_fake_conn(is_admin=False, user_id=7, username="alice"),
+            )
+
+    def test_get_non_admin_receives_only_user_visible_settings(self):
+        # Regression for #95 and #107: the Upload tab, the batch limits and
+        # the workflow modes come from this endpoint, so a 403 hid them from
+        # every non-admin user.
+        json_config = self._tmpdir / "config.json"
+        json_config.write_text(json.dumps({
+            "UPLOADER": {
+                "enabled": True,
+                "upload_to_group_folder": True,
+                "chunk_size": 20,
+                "future_secret": "hidden",
+            },
+            "PREPROCESSING_EXTENSION_MAP": {".lif": "dataset_leica_uuid"},
+            "PREPROCESSING_CONFIG": {"dataset_leica_uuid": {"container": "c"}},
+            "group_mappings": {"3": {"folder": "Project A"}},
+        }))
+
+        ini_text = (
+            "[UI]\nmax_batch_jobs = 20\nallow_dangerous_jobs = false\n"
+            'plate_workflows = ["p"]\nzarr_workflows = ["z"]\n'
+            'dual_mode_workflows = ["d"]\nzarr_v3_workflows = ["v3"]\n'
+            "allow_plate_label_preview = true\n"
+            'original_pixels_not_required_workflows = ["o"]\n'
+            "[SLURM]\nhost = slurm.example.org\n"
+            "slurm_script_repo = https://github.com/example/scripts\n"
+            "[SSH]\nkey = /home/omero/.ssh/id\n"
+        )
+
+        resp = self._get_as_non_admin(json_config, ini_text)
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(json.loads(resp.content), {"config": {
+            "UPLOADER": {
+                "enabled": True,
+                "upload_to_group_folder": True,
+                "chunk_size": 20,
+            },
+            "PREPROCESSING_EXTENSION_MAP": {".lif": "dataset_leica_uuid"},
+            "UI": {
+                "max_batch_jobs": "20",
+                "allow_dangerous_jobs": "false",
+                "plate_workflows": '["p"]',
+                "zarr_workflows": '["z"]',
+                "dual_mode_workflows": '["d"]',
+                "zarr_v3_workflows": '["v3"]',
+                "allow_plate_label_preview": "true",
+            },
+        }})
+
+    def test_get_non_admin_without_usable_json_config_receives_empty_config(self):
+        missing = self._tmpdir / "missing.json"
+        invalid_json = self._tmpdir / "invalid.json"
+        invalid_json.write_text('{"UPLOADER": ')
+        not_an_object = self._tmpdir / "list.json"
+        not_an_object.write_text('["UPLOADER"]')
+        wrong_section_types = self._tmpdir / "wrong-types.json"
+        wrong_section_types.write_text(
+            '{"UPLOADER": true, "PREPROCESSING_EXTENSION_MAP": [".lif"]}'
+        )
+        for path in (missing, invalid_json, not_an_object, wrong_section_types):
+            with self.subTest(path=path.name):
+                resp = self._get_as_non_admin(path)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(json.loads(resp.content), {"config": {}})
 
     def test_get_success(self):
         SlurmClient = sys.modules["biomero"].SlurmClient  # stub or real

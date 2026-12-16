@@ -106,6 +106,14 @@ need a new compatibility section in the user guide.
   connection, never from client-supplied identity. Validate inputs, parameterize
   SQL, preserve CSRF handling, encode generated links, and keep secrets and raw
   infrastructure errors out of responses.
+- Every screen and API serves regular group members as well as admins; only
+  admin-configuration views are admin-only. `admin_config` gives non-admins
+  only the allowlisted settings (`USER_VISIBLE_UPLOADER_KEYS` and
+  `USER_VISIBLE_UI_KEYS` in `admin_views.py`). When a feature reads a new
+  setting in the frontend, decide whether users need it and add it to the
+  allowlist; never add hosts, paths, SSH or credentials. Enforce every admin
+  limit (batch size, allowed workflows, groups) on the server as well as in
+  the browser. Tests cover the feature as a non-admin, not only as an admin.
 - Reuse constants, API helpers, components, and derived state rather than
   duplicating values. Do not add global state merely to avoid passing a prop.
 - Every admin setting needs an accurate Runtime or Slurm Init indicator, either

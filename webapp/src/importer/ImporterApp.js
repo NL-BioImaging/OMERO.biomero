@@ -21,6 +21,15 @@ import "@blueprintjs/core/lib/css/blueprint.css";
 import NewContainerOverlay from "./components/NewContainerOverlay";
 import MetadataForms from "./components/MetadataForms";
 import { getImportWarning } from "./import_warnings";
+import { configFlagEnabled } from "../utils";
+
+const ASK_FOR_GROUP_FOLDER =
+  "Switch to a different group, or ask your OMERO administrator to add a " +
+  "group folder mapping for this group.";
+export const NO_IMPORT_FOLDER_WARNING =
+  `The currently selected group has no group folder to import from. ${ASK_FOR_GROUP_FOLDER}`;
+export const NO_UPLOAD_FOLDER_WARNING =
+  `Uploads are saved in the group folder, but the currently selected group has none. ${ASK_FOR_GROUP_FOLDER}`;
 
 
 const MonitorPanel = ({
@@ -150,13 +159,11 @@ const ImporterApp = () => {
   const [areUploadItemsSelected, setAreUploadItemsSelected] = useState(false);
 
   // Derived state for uploader availability
-  const useUploader =
-    state.config?.UPLOADER?.enabled === true ||
-    state.config?.UPLOADER?.enabled === "True";
+  const useUploader = configFlagEnabled(state.config?.UPLOADER?.enabled);
 
-  const uploadToGroupFolderEnabled =
-    state.config?.UPLOADER?.upload_to_group_folder === true ||
-    state.config?.UPLOADER?.upload_to_group_folder === "True";
+  const uploadToGroupFolderEnabled = configFlagEnabled(
+    state.config?.UPLOADER?.upload_to_group_folder
+  );
 
   const getCurrentGroupFolder = () => {
     const activeGroupId = state.user.active_group_id;
@@ -777,7 +784,7 @@ const ImporterApp = () => {
           <h1 className="text-base font-bold p-0 m-0 mb-4">2. Upload Files</h1>
           {showNoUploadFolderWarning ? (
             <Callout intent="warning" icon="warning-sign">
-              The currently selected group has no assigned upload folder. Switch to a different group, or contact your OMERO administrator to get a folder assigned for this group.
+              {NO_UPLOAD_FOLDER_WARNING}
             </Callout>
           ) : (
             <ResumableUploader
@@ -924,7 +931,7 @@ const ImporterApp = () => {
             {showNoImportFolderWarning ? (
               <div className="mt-4">
                 <Callout intent="warning" icon="warning-sign">
-                  The currently selected group has no assigned upload folder. Switch to a different group, or contact your OMERO administrator to get a folder assigned for this group.
+                  {NO_IMPORT_FOLDER_WARNING}
                 </Callout>
               </div>
             ) : (

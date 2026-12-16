@@ -8,6 +8,10 @@ export const APPS = [
     label: "Import",
     icon: "cloud-upload",
     description: "Bring new images from your group's data folders into OMERO.",
+    // Shown instead of description when the web uploader is enabled.
+    uploadDescription:
+      "Bring new images into OMERO from your group's data folders, or " +
+      "upload them from your computer.",
   },
   {
     name: "biomero",

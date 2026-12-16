@@ -14,6 +14,8 @@ const InputOptions = ({ itemLabel = "images" }) => {
   const maxBatchJobs = parseInt(state.config?.UI?.max_batch_jobs || "100", 10);
   // Get whether dangerous jobs (>10) are allowed, default to true  
   const allowDangerousJobs = state.config?.UI?.allow_dangerous_jobs !== "false";
+  // Most jobs a batched run may start; the run endpoint enforces the same limit.
+  const maxAllowedJobs = allowDangerousJobs ? maxBatchJobs : Math.min(maxBatchJobs, 10);
   
   // Calculate batch size from job count
   const calculateBatchSizeFromJobCount = (totalImages, jobCount) => {
@@ -57,6 +59,16 @@ const InputOptions = ({ itemLabel = "images" }) => {
       }
     }
   }, [state.formData?.IDs?.length]);
+
+  // A restored run may have used more jobs than the current limit allows.
+  // Clamp it so the run can be submitted without moving the slider. This
+  // runs after the effect above, which keeps the restored batch size.
+  useEffect(() => {
+    if (selectedJobCount > maxAllowedJobs) {
+      preservedBatchSize.current = null;
+      setSelectedJobCount(maxAllowedJobs);
+    }
+  }, [selectedJobCount, maxAllowedJobs]);
 
   useEffect(() => {
     // Update the global form data with batch settings
@@ -170,7 +182,7 @@ const InputOptions = ({ itemLabel = "images" }) => {
                       setUnlockDangerousJobs(unlock);
                       // Reset to safe value when locking
                       if (!unlock && selectedJobCount > 10) {
-                        setSelectedJobCount(10);
+                        handleJobCountChange(10);
                       }
                     }}
                     label={

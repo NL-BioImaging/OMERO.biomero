@@ -84,15 +84,15 @@ def _load_overrides_simple():
 # between releases (OME-Zarr 0.5 since 0.2.5).
 PREPROCESSING_CONFIG = {
     "screen_db": {
-        "container": "cellularimagingcf/biomero-converter:0.2.5",
+        "container": "cellularimagingcf/biomero-converter:0.10.0",
         "extra_params": {"outputformat": "omezarr04"},
     },
     "dataset_leica_uuid": {
-        "container": "cellularimagingcf/biomero-converter:0.2.5",
+        "container": "cellularimagingcf/biomero-converter:0.10.0",
         "extra_params": {"image_uuid": "{UUID}", "outputformat": "omezarr04"},
     },
     "incucyte_archive": {
-        "container": "cellularimagingcf/biomero-converter:0.2.5",
+        "container": "cellularimagingcf/biomero-converter:0.10.0",
         "extra_params": {"outputformat": "omezarr04"},
     },
     # Add new keys here referencing PREPROCESSING_EXTENSION_MAP as needed.

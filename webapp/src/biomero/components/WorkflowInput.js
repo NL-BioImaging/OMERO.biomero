@@ -253,43 +253,50 @@ const WorkflowInput = () => {
     };
   }, [state.config]);
 
+  // Images come from the full lists in inputContainerImages. Never use the
+  // tree's children here: the tree loads only the first page of a dataset.
   // Build imageId → dataset node lookup so each image knows its parent dataset
   const datasetByImageId = useMemo(() => {
     const map = {};
     (state.inputDatasets || []).forEach((ds) => {
-      const node = state.omeroFileTreeData[ds.index];
-      if (node?.children) {
-        workflowImages(state.omeroFileTreeData, node.children).forEach((img) => { map[img.id] = ds; });
-      }
+      workflowImages(state.omeroFileTreeData, state.inputContainerImages?.[ds.index])
+        .forEach((img) => { map[img.id] = ds; });
     });
     return map;
-  }, [state.inputDatasets, state.omeroFileTreeData]);
+  }, [state.inputDatasets, state.inputContainerImages, state.omeroFileTreeData]);
 
-  // Load images when datasets change
+  // Show the images of the selected datasets/plates, plus those of a reused run
   useEffect(() => {
-    const currentDatasetIds = state.inputDatasets?.map((ds) => ds.index) || [];
-
-    // Remove images of datasets not in inputDatasets
-    const filteredImages = Object.entries(state.omeroFileTreeData || {})
-      .filter(([key]) => currentDatasetIds.includes(key))
-      .flatMap(([, datasetNode]) => workflowImages(state.omeroFileTreeData, datasetNode.children));
-
-    const images = [...new Map([...(state.historicalInputImages || []), ...filteredImages]
+    const selectedImages = (state.inputDatasets || []).flatMap((ds) =>
+      workflowImages(state.omeroFileTreeData, state.inputContainerImages?.[ds.index]));
+    const images = [...new Map([...(state.historicalInputImages || []), ...selectedImages]
       .map(image => [image.id, image])).values()];
     updateState({ images });
+  }, [state.inputDatasets, state.historicalInputImages, state.inputContainerImages]);
 
-    // Load images for datasets missing children in omeroFileTreeData
-    state.inputDatasets?.forEach((dataset) => {
-      const treeNode = state.omeroFileTreeData[dataset.index];
+  // Load the full image list of each newly selected dataset/plate and forget
+  // the lists of deselected ones, so selecting a dataset again reloads it.
+  useEffect(() => {
+    const loaded = state.inputContainerImages || {};
+    const selected = state.inputDatasets || [];
+    selected
+      .filter((dataset) => !(dataset.index in loaded))
+      .forEach((dataset) => loadImagesForDataset({
+        dataset,
+        group: state.user.active_group_id,
+      }));
 
-      if (!treeNode || workflowImages(state.omeroFileTreeData, treeNode.children).length === 0) {
-        loadImagesForDataset({
-          dataset: dataset,
-          group: state.user.active_group_id,
-        }); // Fetch only if not already loaded
-      }
-    });
-  }, [state.inputDatasets, state.historicalInputImages]);
+    const selectedKeys = new Set(selected.map((dataset) => dataset.index));
+    const deselectedKeys = Object.keys(loaded).filter((key) => !selectedKeys.has(key));
+    if (deselectedKeys.length > 0) {
+      updateState((latest) => ({
+        inputContainerImages: Object.fromEntries(
+          Object.entries(latest.inputContainerImages || {})
+            .filter(([key]) => !deselectedKeys.includes(key))
+        ),
+      }));
+    }
+  }, [state.inputDatasets]);
 
   // Load thumbnails and sync image selection when images list changes
   useEffect(() => {

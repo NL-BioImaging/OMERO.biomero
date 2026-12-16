@@ -11,38 +11,102 @@ from django.http import JsonResponse, HttpResponseBadRequest
 from django.views.decorators.http import require_http_methods
 from omeroweb.webclient.decorators import login_required
 from .settings import CONFIG_FILE_PATH
-from .config_validation import ConfigValidationError, validate_ini_sections
+from .config_validation import (
+    UI_ALLOW_DANGEROUS_JOBS,
+    UI_MAX_BATCH_JOBS,
+    ConfigValidationError,
+    validate_ini_sections,
+)
+from .utils import load_json_object
 
 logger = logging.getLogger(__name__)
+
+# The importer and analyzer screens need these settings for every user: the
+# Upload tab, its destination and chunk size, the conversion warning, the
+# batch job limits, the workflow input modes and the Plate preview switch.
+# The rest of the configuration (hosts, paths, SSH, credentials) stays
+# admin-only.
+USER_VISIBLE_UPLOADER_KEYS = ("enabled", "upload_to_group_folder", "chunk_size")
+USER_VISIBLE_UI_KEYS = (
+    UI_MAX_BATCH_JOBS,
+    UI_ALLOW_DANGEROUS_JOBS,
+    "plate_workflows",
+    "zarr_workflows",
+    "dual_mode_workflows",
+    "zarr_v3_workflows",
+    "allow_plate_label_preview",
+)
+
+
+def _load_ini_config() -> configparser.ConfigParser:
+    """Load the BIOMERO INI configuration the way BIOMERO itself does."""
+    # Use BIOMERO's public loader so reads and writes follow the same
+    # layered or authoritative-file policy.
+    if hasattr(SlurmClient, "load_config"):
+        return SlurmClient.load_config()
+    # Backward compatibility with older BIOMERO releases.
+    loaded_config = configparser.ConfigParser(allow_no_value=True)
+    loaded_config.read([
+        os.path.expanduser(SlurmClient._DEFAULT_CONFIG_PATH_1),
+        os.path.expanduser(SlurmClient._DEFAULT_CONFIG_PATH_2),
+        os.path.expanduser(SlurmClient._DEFAULT_CONFIG_PATH_3),
+    ])
+    return loaded_config
+
+
+def _select_keys(section: dict, keys: tuple) -> dict:
+    """Return the entries of section whose key is in keys."""
+    return {key: section[key] for key in keys if key in section}
+
+
+def _user_visible_config(
+    json_config: dict, ini_config: configparser.ConfigParser
+) -> dict:
+    """Select the settings that any user may read.
+
+    Args:
+        json_config: The parsed JSON configuration (biomero-config.json).
+        ini_config: The parsed INI configuration (slurm-config.ini).
+
+    Returns:
+        The allowlisted UPLOADER and UI keys and the preprocessing extension
+        map, leaving out sections that are missing or of the wrong type.
+    """
+    config = {}
+    uploader = json_config.get("UPLOADER")
+    if isinstance(uploader, dict):
+        config["UPLOADER"] = _select_keys(uploader, USER_VISIBLE_UPLOADER_KEYS)
+    extension_map = json_config.get("PREPROCESSING_EXTENSION_MAP")
+    if isinstance(extension_map, dict):
+        config["PREPROCESSING_EXTENSION_MAP"] = extension_map
+    if ini_config.has_section("UI"):
+        config["UI"] = _select_keys(
+            dict(ini_config.items("UI")), USER_VISIBLE_UI_KEYS
+        )
+    return config
 
 
 @login_required()
 @require_http_methods(["GET", "POST"])
 def admin_config(request, conn=None, **kwargs):
     """
-    Read the biomero config
+    Read the biomero config. Admins get the full configuration; other users
+    get only the settings the importer and analyzer screens need. Saving is
+    admin-only.
     """
     if request.method == "GET":
         try:
-            current_user = conn.getUser()
-            username = current_user.getName()
-            user_id = current_user.getId()
-            is_admin = conn.isAdmin()
-            if not is_admin:
-                logger.error(f"Unauthorized request for user {user_id}:{username}")
-                return JsonResponse({"error": "Unauthorized request"}, status=403)
-            # Use BIOMERO's public loader so reads and writes follow the same
-            # layered or authoritative-file policy. Legacy [MODELS] remains a
-            # lower-priority alias for [WORKFLOWS].
-            if hasattr(SlurmClient, "load_config"):
-                loaded_config = SlurmClient.load_config()
-            else:  # Backward compatibility with older BIOMERO releases.
-                loaded_config = configparser.ConfigParser(allow_no_value=True)
-                loaded_config.read([
-                    os.path.expanduser(SlurmClient._DEFAULT_CONFIG_PATH_1),
-                    os.path.expanduser(SlurmClient._DEFAULT_CONFIG_PATH_2),
-                    os.path.expanduser(SlurmClient._DEFAULT_CONFIG_PATH_3),
-                ])
+            if not conn.isAdmin():
+                logger.debug(
+                    "Serving only the user-visible settings to non-admin user "
+                    f"{conn.getUser().getId()}"
+                )
+                user_config = _user_visible_config(
+                    load_json_object(CONFIG_FILE_PATH), _load_ini_config()
+                )
+                return JsonResponse({"config": user_config})
+            # Legacy [MODELS] remains a lower-priority alias for [WORKFLOWS].
+            loaded_config = _load_ini_config()
 
             config_dict = {}
             for section in loaded_config.sections():
@@ -56,14 +120,7 @@ def admin_config(request, conn=None, **kwargs):
             if workflows:
                 config_dict["WORKFLOWS"] = workflows
 
-            # Load the JSON configuration file (biomero-config.json)
-            json_config = {}
-            if os.path.exists(CONFIG_FILE_PATH):
-                try:
-                    with open(CONFIG_FILE_PATH, "r") as f:
-                        json_config = json.load(f)
-                except Exception as e:
-                    logger.error(f"Error reading JSON config: {str(e)}")
+            json_config = load_json_object(CONFIG_FILE_PATH)
 
             # Merge JSON config into config_dict
             # Note: JSON config allows nested dicts, while INI is flat (section -> key/value)

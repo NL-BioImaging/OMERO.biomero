@@ -1171,6 +1171,25 @@ class ImportUploadedFileTests(TestCase):
             ],
         )
 
+    def test_import_uploaded_file_finds_earlier_upload_when_group_has_no_folder(self):
+        # A file uploaded while "Upload to group folder" was off stays
+        # importable after it is turned on, even for a group without a folder.
+        self._write_uploader_config(upload_to_group_folder=True)
+        conn = self._fake_conn(["grp1"], user_id=5, username="alice")
+        file_path = self._create_test_file("earlier.tif", user_id=5)
+
+        dataset = MagicMock()
+        dataset.canLink.return_value = True
+        conn.getObject.return_value = dataset
+
+        resp = self._call_import(
+            {"filename": "earlier.tif", "datasetId": 123, "datasetType": "Dataset"},
+            conn,
+        )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._process_files_calls[0]["items"], [file_path])
+
     def test_invalid_json(self):
         """Should handle invalid JSON gracefully."""
         conn = self._fake_conn(["grp1"])
@@ -1954,9 +1973,9 @@ class LinkedStorageTests(ContainmentFixture):
         )
         self.assertEqual(candidates, [os.path.join(tus_dest, "planted.tif")])
 
-    def test_upload_into_linked_group_folder_falls_back_and_imports(self):
-        # Setup (a): uploads are never written into the link target; they go
-        # to the default upload folder, from which the member can import.
+    def test_upload_into_linked_group_folder_is_refused(self):
+        # Uploads are never written into the link target, and with uploads
+        # going to group folders there is no fallback the importer could read.
         config = self.mod.CONFIG_FILE_PATH
         with open(config, "w", encoding="utf-8") as fh:
             json.dump({"UPLOADER": {"upload_to_group_folder": True}}, fh)
@@ -1965,34 +1984,13 @@ class LinkedStorageTests(ContainmentFixture):
         for enabled in (False, True):
             self.allow_storage(enabled)
             with self.subTest(enabled=enabled):
-                self.assertEqual(
+                with self.assertRaises(self.utils.MissingGroupFolderError):
                     self.utils.get_upload_storage_dir(
                         5, username="alice", group_id=self.GROUP_UNMAPPED,
                         base_dir=self.base, config_file_path=config,
                         group_mappings_file_path=self.mappings_path,
                         uploader_destination_dir=tus_dest,
-                    ),
-                    os.path.join(tus_dest, "user_5"),
-                )
-                self.created.clear()
-                self._destination_group(self.conn, self.GROUP_UNMAPPED)
-                os.makedirs(os.path.join(tus_dest, "user_5"), exist_ok=True)
-                open(os.path.join(tus_dest, "user_5", "new.tif"), "w").close()
-                self.conn.getUser.return_value.getId.return_value = 5
-                request = self.factory.post(
-                    "/api/importer/import_uploaded_file/",
-                    data=json.dumps(
-                        {"filename": "new.tif", "datasetId": 1,
-                         "groupId": self.GROUP_UNMAPPED}
-                    ),
-                    content_type="application/json",
-                )
-                response = self.mod.import_uploaded_file(request, conn=self.conn)
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(
-                    self.created[0]["Files"],
-                    [os.path.join(tus_dest, "user_5", "new.tif")],
-                )
+                    )
 
     def test_upload_permission_boundary_never_follows_links(self):
         from omero_biomero import tus_views
@@ -2054,8 +2052,8 @@ class LinkedStorageTests(ContainmentFixture):
         )
 
     def test_upload_folder_never_widens_to_listed_folders(self):
-        # A linked uploads folder falls back to the default upload folder,
-        # with or without the setting: uploads are never written through it.
+        # A linked uploads folder is refused, with or without the setting:
+        # uploads are never written through it.
         _link_folder(
             os.path.join(self.storage, "proj"),
             os.path.join(self.base, "grpA", "uploads"),
@@ -2068,15 +2066,13 @@ class LinkedStorageTests(ContainmentFixture):
         for enabled in (False, True):
             self.allow_storage(enabled)
             with self.subTest(enabled=enabled):
-                self.assertEqual(
+                with self.assertRaises(self.utils.MissingGroupFolderError):
                     self.utils.get_upload_storage_dir(
                         5, username="alice", group_id=self.GROUP_A,
                         base_dir=self.base, config_file_path=config,
                         group_mappings_file_path=self.mappings_path,
                         uploader_destination_dir=tus_dest,
-                    ),
-                    os.path.join(tus_dest, "user_5"),
-                )
+                    )
 
     def test_member_cannot_reach_other_group_through_listed_folder(self):
         # grpL's storage is listed, but a member of A only sees it through

@@ -30,9 +30,11 @@ test("lists the partition and gres of the CPU and the GPU run of each workflow",
   render(<WorkflowResources />);
 
   const row = (await screen.findByText("cellpose")).closest("tr");
-  expect(row).toHaveTextContent("batch");
-  expect(row).toHaveTextContent("gpu");
-  expect(row).toHaveTextContent("gres gpu:a100:1");
+  const [, cpuRun, gpuRun] = row.querySelectorAll("td");
+  expect(cpuRun).toHaveTextContent(/^batch$/);
+  expect(gpuRun).toHaveTextContent("gpu");
+  expect(gpuRun).toHaveTextContent("gres gpu:a100:1");
+  expect(cpuRun).not.toHaveTextContent("gres");
   expect(screen.getByText("plain").closest("tr")).toHaveTextContent("(scheduler default)");
 });
 

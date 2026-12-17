@@ -770,7 +770,8 @@ class WorkflowResourcesTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertEqual(stub.seen, [])
-        self.assertNotIn(b"gpu", response.content)
+        self.assertEqual(json.loads(response.content),
+                         {"error": "Unauthorized request"})
 
     def test_admin_gets_cpu_and_gpu_resources_per_workflow(self):
         stub = self._stub_client()
@@ -789,21 +790,37 @@ class WorkflowResourcesTests(TestCase):
         self.assertTrue(by_name["stardist"]["cpu"]["requestsGpu"])
         self.assertEqual(by_name["stardist"]["cpu"], by_name["stardist"]["gpu"])
 
-    def test_failure_is_sanitized(self):
+    def test_inject_gpu_flag_off_is_reported(self):
+        stub = self._stub_client()
+        stub.inject_gpu_flag = False
+
+        data = json.loads(self._get(stub).content)
+
+        self.assertFalse(data["injectGpuFlag"])
+
+    def test_failure_to_build_the_client_is_sanitized_and_logged(self):
         stub = self._stub_client()
         stub.from_config = classmethod(
             lambda cls, **kw: (_ for _ in ()).throw(
                 RuntimeError("secret /path/key")))
 
-        response = self._get(stub)
+        with self.assertLogs("omero_biomero.admin_views", "ERROR") as logs:
+            response = self._get(stub)
 
         self.assertEqual(response.status_code, 500)
         self.assertNotIn(b"secret", response.content)
+        self.assertIn("Error resolving the workflow resources", logs.output[0])
 
-    def _only(self, kwargs):
-        # No SSH: the view must ask for a config-only client.
-        self.assertEqual(kwargs, {"config_only": True})
-        return kwargs
+    def test_failure_to_resolve_a_workflow_is_sanitized_and_logged(self):
+        stub = self._stub_client()
+        stub.get_workflow_resources = lambda self, name, use_gpu=None: (
+            _ for _ in ()).throw(KeyError("secret-workflow"))
+
+        with self.assertLogs("omero_biomero.admin_views", "ERROR"):
+            response = self._get(stub)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn(b"secret", response.content)
 
     def test_url_matches_the_path_the_frontend_calls(self):
         from django.urls import resolve
@@ -835,7 +852,7 @@ class WorkflowResourcesTests(TestCase):
         with patch.dict(os.environ, {"SQLALCHEMY_URL": "sqlite:///:memory:"}), \
                 patch.object(SlurmClient, "from_config",
                              lambda **kw: original(
-                                 configfile=str(ini), **self._only(kw))), \
+                                 configfile=str(ini), **kw)), \
                 patch.object(SlurmClient, "generic_descriptor_from_github",
                              lambda self, name: {"container-image": {
                                  "image": "user/image"}}):

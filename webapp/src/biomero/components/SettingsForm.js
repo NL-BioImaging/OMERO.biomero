@@ -1369,7 +1369,7 @@ const SettingsForm = () => {
             Add Parameter
           </Button>
         </CollapsibleSection>
-        <CollapsibleSection documentation={ADMIN_HELP.gpu} title="Resources per workflow" nested>
+        <CollapsibleSection documentation={ADMIN_HELP.gpu} title={<span className="inline-flex items-center gap-1">Resources per workflow <RuntimeIcon /></span>} nested>
           <WorkflowResources />
         </CollapsibleSection>
       </CollapsibleSection>

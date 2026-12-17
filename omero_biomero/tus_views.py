@@ -175,8 +175,9 @@ def _session_upload_owner(request, requested_group_id=None, conn=None, **kwargs)
     return owner
 
 
-# The upload endpoints rely on Django's CSRF and session checks; cross-origin
-# access is not enabled in the default web configuration.
+# The upload endpoints authenticate with the OMERO web session (CSRF is exempt
+# for the resumable-upload client); cross-origin access is not enabled in the
+# default web configuration.
 @method_decorator(csrf_exempt, name="dispatch")
 class TusUploadView(View):
     """

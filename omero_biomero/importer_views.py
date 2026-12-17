@@ -567,6 +567,7 @@ def import_selected(request, conn=None, **kwargs):
         # Validate the group
         group = _find_member_group(conn, group_name=selected_group)
         if group is None:
+            logger.warning("Refused import: user is not a member of group %s", selected_group)
             return JsonResponse(
                 {"error": f"User is not a member of group: {selected_group}"},
                 status=403,
@@ -574,6 +575,7 @@ def import_selected(request, conn=None, **kwargs):
 
         allowed_root = get_allowed_import_root(conn, group_name=selected_group)
         if allowed_root is None:
+            logger.warning("Refused import: no import folder for group %s", selected_group)
             return JsonResponse(
                 {"error": "No import folder is configured for this group"},
                 status=403,
@@ -634,16 +636,19 @@ def _check_import_destinations(conn, destinations, group_id):
             object_type = _normalize_destination_type(destination_type, destination_id)
             object_id = int(destination_id)
         except (TypeError, ValueError):
+            logger.warning("Refused an invalid import destination: %r", destination)
             return JsonResponse({"error": "Invalid import destination"}, status=400)
 
         target = conn.getObject(object_type, object_id)
         if target is None:
+            logger.warning("Refused import destination %s %s: not found", object_type, object_id)
             return JsonResponse(
                 {"error": f"{object_type} {object_id} not found or not accessible"},
                 status=404,
             )
         if target.getDetails().getGroup().getId() != group_id:
             # Web sessions query across all groups; orders import into one.
+            logger.warning("Refused import destination %s %s: not in group %s", object_type, object_id, group_id)
             return JsonResponse(
                 {
                     "error": f"{object_type} {object_id} is not in the selected group"
@@ -651,6 +656,7 @@ def _check_import_destinations(conn, destinations, group_id):
                 status=403,
             )
         if not target.canLink():
+            logger.warning("Refused import destination %s %s: no link permission", object_type, object_id)
             return JsonResponse(
                 {
                     "error": f"You do not have permission to import to "
@@ -979,6 +985,7 @@ def import_uploaded_file(request, conn=None, **kwargs):
                 selected_group = current_group.getName()
                 resolved_group_id = current_group.getId()
             if resolved_group_id is None:
+            logger.warning("Refused uploaded-file import: import group not determined")
                 for group in groups_member_of:
                     if selected_group and group.getName() == selected_group:
                         resolved_group_id = group.getId()

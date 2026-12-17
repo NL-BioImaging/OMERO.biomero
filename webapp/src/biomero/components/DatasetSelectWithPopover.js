@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   Button,
+  Callout,
   Popover,
   PopoverInteractionKind,
   Tooltip,
@@ -9,6 +10,9 @@ import {
 } from "@blueprintjs/core";
 import OmeroDataBrowser from "../../shared/components/OmeroDataBrowser";
 import { useAppContext } from "../../AppContext";
+
+// Label of the confirm button; instructions elsewhere refer to it by name.
+export const CONFIRM_SELECTION_LABEL = "Use selection";
 
 const DatasetSelectWithPopover = ({
   value,
@@ -24,16 +28,18 @@ const DatasetSelectWithPopover = ({
   allowedCategories = ["datasets", "plates", "screens"], // default: allow most except projects
   tagProps = undefined, // optional: (value, index) => TagProps for per-tag styling
   onClear = null, // optional: called when user clicks the clear-all X button
+  selectionHint = "", // optional: short instruction shown above the tree
+  selectContainerOfImage = false, // optional: clicking an image selects its dataset/plate
 }) => {
   const { state, updateState, toaster, loadOmeroTreeData, apiLoading } = useAppContext();
   const [isPopoverOpen, setPopoverOpen] = useState(false);
-  const [values, setValues] = useState([]);
   const getCategoryFromId = (id) => {
     if (!id) return undefined;
     if (id.startsWith("project-")) return "projects";
     if (id.startsWith("dataset-")) return "datasets";
     if (id.startsWith("screen-")) return "screens";
     if (id.startsWith("plate-")) return "plates";
+    if (id.startsWith("image-")) return "images";
     if (id === "orphaned") return "orphaned"; // treat orphaned like images container? disallow by default
     return undefined;
   };
@@ -47,46 +53,67 @@ const DatasetSelectWithPopover = ({
     return false;
   };
 
+  // Images are listed inside expanded datasets and plates. Find the allowed
+  // container that lists this image so a click on it can select the container.
+  // OMERO can link one image to several datasets: prefer one already selected.
+  const findAllowedContainerOf = (imageId) => {
+    const containers = Object.values(state.omeroFileTreeData || {}).filter(
+      (node) =>
+        node?.index &&
+        !isDisallowed(node.index, node) &&
+        (node.children || []).some(
+          (child) => (typeof child === "string" ? child : child?.index) === imageId
+        )
+    );
+    const selectedContainer = containers.find((node) =>
+      state.omeroFileTreeSelection.includes(node.index)
+    );
+    return selectedContainer || containers[0];
+  };
+
+  const selectContainer = (container) => {
+    const alreadySelected = state.omeroFileTreeSelection.includes(container.index);
+    if (!alreadySelected) {
+      updateState({
+        omeroFileTreeSelection: multiSelect
+          ? [...state.omeroFileTreeSelection, container.index]
+          : [container.index],
+      });
+    }
+    const containerType = (container.category || "").replace(/s$/, "") || "container";
+    toaster?.show({
+      intent: "primary",
+      icon: "info-sign",
+      message: `Selected ${containerType} "${container.data}". Confirm with ${CONFIRM_SELECTION_LABEL}, then choose single images in the image list.`,
+    });
+  };
+
   const handleInputChange = (nodeData) => {
     const nodeId = nodeData.id;
+    // The tree passes its display node; category lives on the data node.
+    const treeNode = state.omeroFileTreeData?.[nodeId];
+    const category = treeNode?.category || getCategoryFromId(nodeId);
 
-    if (isDisallowed(nodeId, nodeData)) {
-      const category = nodeData?.category || getCategoryFromId(nodeId);
-      let message;
-      
-      // Helper function to get suggested alternatives based on allowedCategories
-      const getSuggestedText = () => {
-        const suggestions = [];
-        if (allowedCategories.includes("datasets")) suggestions.push("dataset");
-        if (allowedCategories.includes("plates")) suggestions.push("plate"); 
-        if (allowedCategories.includes("screens")) suggestions.push("screen");
-        
-        if (suggestions.length === 0) return "an allowed item";
-        if (suggestions.length === 1) return suggestions[0];
-        if (suggestions.length === 2) return `${suggestions[0]} or ${suggestions[1]}`;
-        return suggestions.slice(0, -1).join(", ") + `, or ${suggestions[suggestions.length - 1]}`;
-      };
-      
-      if (category === "projects") {
-        message = `Projects cannot be selected. Select a ${getSuggestedText()}.`;
-      } else if (category === "datasets") {
-        message = `Datasets cannot be selected for this output. Select a ${getSuggestedText()}.`;
-      } else if (category === "screens") {
-        message = allowedCategories.includes("plates")
-          ? "Screens cannot be selected directly. Expand and select a plate."
-          : `Screens cannot be selected for this output. Select or create a ${getSuggestedText()}.`;
-      } else if (category === "plates") {
-        message = allowedCategories.includes("plates")
-          ? "Plate selection currently disabled."
-          : `Plates cannot be selected for this output. Select a ${getSuggestedText()}.`;
-      } else if (category === "orphaned") {
-        message = `Orphaned images container cannot be selected. Choose a ${getSuggestedText()}.`;
-      } else {
-        message = "This item cannot be selected here.";
+    if (category === "images" && selectContainerOfImage) {
+      const container = findAllowedContainerOf(nodeId);
+      if (container) {
+        selectContainer(container);
+        return;
       }
-      toaster?.show({ intent: "warning", icon: "warning-sign", message });
+    }
+
+    if (isDisallowed(nodeId, treeNode)) {
+      toaster?.show({
+        intent: "warning",
+        icon: "warning-sign",
+        message: disallowedSelectionMessage(category),
+      });
       return;
     }
+    toggleSelection(nodeId);
+  };
+
+  const toggleSelection = (nodeId) => {
     let updatedSelection;
     if (state.omeroFileTreeSelection.includes(nodeId)) {
       // Remove the node if it was already selected
@@ -104,8 +131,46 @@ const DatasetSelectWithPopover = ({
     updateState({ omeroFileTreeSelection: updatedSelection }); // update selector
   };
 
+  // Suggested alternatives based on allowedCategories, e.g. "dataset or plate"
+  const allowedItemsText = () => {
+    const suggestions = [];
+    if (allowedCategories.includes("datasets")) suggestions.push("dataset");
+    if (allowedCategories.includes("plates")) suggestions.push("plate");
+    if (allowedCategories.includes("screens")) suggestions.push("screen");
+
+    if (suggestions.length === 0) return "an allowed item";
+    if (suggestions.length === 1) return suggestions[0];
+    if (suggestions.length === 2) return `${suggestions[0]} or ${suggestions[1]}`;
+    return suggestions.slice(0, -1).join(", ") + `, or ${suggestions[suggestions.length - 1]}`;
+  };
+
+  const disallowedSelectionMessage = (category) => {
+    if (category === "projects") {
+      return `Projects cannot be selected. Select a ${allowedItemsText()}.`;
+    }
+    if (category === "datasets") {
+      return `Datasets cannot be selected here. Select a ${allowedItemsText()}.`;
+    }
+    if (category === "screens") {
+      return allowedCategories.includes("plates")
+        ? "Screens cannot be selected directly. Expand and select a plate."
+        : `Screens cannot be selected here. Select or create a ${allowedItemsText()}.`;
+    }
+    if (category === "plates") {
+      return allowedCategories.includes("plates")
+        ? "Plate selection currently disabled."
+        : `Plates cannot be selected here. Select a ${allowedItemsText()}.`;
+    }
+    if (category === "images") {
+      return `Single images cannot be selected here. Select the ${allowedItemsText()} that contains them.`;
+    }
+    if (category === "orphaned") {
+      return `Orphaned images container cannot be selected. Choose a ${allowedItemsText()}.`;
+    }
+    return "This item cannot be selected here.";
+  };
+
   const handleManualInputChange = (updatedValues) => {
-    setValues(updatedValues); // Update local state
     onChange(updatedValues, "manual"); // Pass the full array to the parent
   };
 
@@ -156,6 +221,9 @@ const DatasetSelectWithPopover = ({
   const hasValidItems = state.omeroFileTreeSelection.some(
     (id) => !isDisallowed(id, state.omeroFileTreeData?.[id])
   );
+  const selectedNames = state.omeroFileTreeSelection.map(
+    (id) => state.omeroFileTreeData?.[id]?.data || id
+  );
 
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -198,6 +266,11 @@ const DatasetSelectWithPopover = ({
             onInteraction={(state) => setPopoverOpen(state)}
             content={
               <div className="flex flex-col h-[60vh]">
+                {selectionHint && (
+                  <Callout intent="primary" icon="info-sign" compact className="m-4 mb-0 max-w-md">
+                    {selectionHint}
+                  </Callout>
+                )}
                 <div className="flex-1 overflow-y-auto p-4">
                   <OmeroDataBrowser
                     key={refreshKey}
@@ -205,7 +278,12 @@ const DatasetSelectWithPopover = ({
                   />
                 </div>
                 <div className="p-4 border-t bg-bp-surface">
-                  <div className="flex justify-end gap-2">
+                  <div className="flex items-center justify-end gap-2">
+                    <span className="bp5-text-muted text-sm truncate mr-auto max-w-xs" title={selectedNames.join(", ")}>
+                      {selectedNames.length
+                        ? `Selected: ${selectedNames.join(", ")}`
+                        : "Nothing selected yet"}
+                    </span>
                     <Tooltip content="Refresh file tree">
                       <Button
                         icon="refresh"
@@ -224,6 +302,7 @@ const DatasetSelectWithPopover = ({
                     >
                       <Button
                         icon="send-message"
+                        text={CONFIRM_SELECTION_LABEL}
                         onClick={handleSelectFolder}
                         intent={containsInvalid ? "warning" : "primary"}
                         disabled={!hasValidItems}

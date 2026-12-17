@@ -100,16 +100,22 @@ def _mkdir_traversable(path, boundary=None):
             logger.warning(f"Could not chmod directory {d}: {e}")
 
 
+def _parent_of_real(path):
+    """Parent folder of `path` after resolving links, so the permission
+    boundary still contains `path` when it is itself a link to other storage."""
+    return os.path.dirname(os.path.realpath(path))
+
+
 def ensure_chunk_directory():
     """Ensure the temporary chunk storage directory exists."""
-    _mkdir_traversable(UPLOADER_CHUNKS_DIR, boundary=os.path.dirname(UPLOADER_CHUNKS_DIR))
+    _mkdir_traversable(UPLOADER_CHUNKS_DIR, boundary=_parent_of_real(UPLOADER_CHUNKS_DIR))
 
 
 def ensure_directories():
     """Ensure TUS directories exist."""
     ensure_chunk_directory()
     _mkdir_traversable(
-        UPLOADER_DESTINATION_DIR, boundary=os.path.dirname(UPLOADER_DESTINATION_DIR)
+        UPLOADER_DESTINATION_DIR, boundary=_parent_of_real(UPLOADER_DESTINATION_DIR)
     )
 
 
@@ -521,7 +527,7 @@ class TusUploadView(View):
         # creates below it ("uploads/<username>"). For the default
         # (non-group) destination, everything from UPLOADER_DESTINATION_DIR
         # downward is exclusively ours.
-        boundary = os.path.dirname(UPLOADER_DESTINATION_DIR)
+        boundary = _parent_of_real(UPLOADER_DESTINATION_DIR)
         if is_upload_to_group_folder_enabled(CONFIG_FILE_PATH) and username and group_id is not None:
             group_folder_path = get_group_folder_path(
                 group_id,

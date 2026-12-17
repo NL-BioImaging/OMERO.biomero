@@ -176,6 +176,24 @@ class ClusterStatusTests(TestCase):
         self.store(age_seconds=3 * INTERVAL + 5)
         self.assert_falls_back_to_the_script()
 
+    def test_the_fallback_reads_versions_from_the_script_parameters(self):
+        def rlist(*values):
+            return SimpleNamespace(_val=[SimpleNamespace(_val=value)
+                                         for value in values])
+
+        conn, service = self.conn()
+        service.getParams.return_value = SimpleNamespace(inputs={
+            "cellpose_Version": SimpleNamespace(values=rlist("v2", "v1")),
+            "stardist_Version": SimpleNamespace(values=None),
+            "cellpose": SimpleNamespace(values=None),
+        })
+        self.settings(None)
+
+        data = self.status(conn)
+
+        self.assertEqual(data["workflow_versions"], {"cellpose": {
+            "available_versions": ["v2", "v1"], "latest_version": "v2"}})
+
     def test_unreadable_database_falls_back_with_a_warning(self):
         with patch.object(cluster_status, "tracking_database_url",
                           side_effect=RuntimeError("not configured")), \

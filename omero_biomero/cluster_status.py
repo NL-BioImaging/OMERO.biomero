@@ -8,8 +8,9 @@ tracking database. OMERO.web only reads it, and stores a user's request to
 check now; it never connects to Slurm itself.
 """
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import logging
-from typing import Optional
+from typing import Iterator, Optional
 
 from biomero import SlurmClient
 from biomero.database import (
@@ -31,8 +32,11 @@ _engines = {}
 
 
 @contextmanager
-def tracking_session():
+def tracking_session() -> Iterator[Session]:
     """Open a session on the tracking database; never creates tables.
+
+    Yields:
+        Session: A session on a pooled engine shared by this process.
 
     Raises:
         RuntimeError: When no tracking database is configured.
@@ -63,11 +67,18 @@ def read_current_cluster_status() -> Optional[ClusterStatus]:
             status = read_cluster_status(session)
     except Exception as error:
         logger.warning(f"Could not read the stored cluster status; checking "
-                       f"the run-workflow script instead: {error}")
+                       f"the run-workflow script instead: {error}",
+                       exc_info=True)
+        return None
+    if status is None:
+        logger.debug("No cluster status stored yet; checking the "
+                     "run-workflow script instead")
         return None
     if not cluster_status_is_current(status, settings.interval_seconds):
-        logger.debug("No current stored cluster status; checking the "
-                     "run-workflow script instead")
+        age = datetime.now(timezone.utc) - status.checked_at
+        logger.debug(f"The stored cluster status is {age.total_seconds():.0f}s "
+                     f"old, more than three {settings.interval_seconds}s "
+                     f"intervals; checking the run-workflow script instead")
         return None
     return status
 
@@ -83,9 +94,12 @@ def request_refresh() -> bool:
     try:
         settings = SlurmClient.read_cluster_status_settings()
         if settings.interval_seconds is None:
+            logger.debug("Ignoring a cluster status refresh request: "
+                         "cluster status checks are off")
             return False
         with tracking_session() as session:
             return request_cluster_status_refresh(session)
     except Exception as error:
-        logger.warning(f"Could not request a cluster status check: {error}")
+        logger.warning(f"Could not request a cluster status check: {error}",
+                       exc_info=True)
         return False

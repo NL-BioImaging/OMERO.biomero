@@ -29,7 +29,7 @@ class HistoryConfigurationError(ValueError):
     """An actionable, non-sensitive limitation of a recorded run."""
 
 
-def tracking_database_url():
+def tracking_database_url() -> str:
     """Return the tracking database URL; raise RuntimeError when unset."""
     configs = SlurmClient.load_config()
     # NL-BIOMERO web already receives the shared tracking database under the

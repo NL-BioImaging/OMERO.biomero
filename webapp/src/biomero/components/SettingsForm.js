@@ -27,6 +27,9 @@ import { checkModelVersions, clearGitHubCache, slugify, fetchWorkflowMetadata } 
 import { getDeletedConfigOptions, validateWorkflowRows } from "../configAdmin";
 
 const DEFAULT_SSH_RECOVERY_TIMEOUT = "900";
+// BIOMERO core's default when cluster_status_retention_days is blank.
+const DEFAULT_CLUSTER_STATUS_RETENTION_DAYS = "30";
+const notWholeNumber = (value) => !/^[0-9]*$/.test(String(value ?? "").trim());
 
 /** Inline Tag showing an environment variable name. */
 const EnvVarTag = ({ name }) => (
@@ -148,8 +151,7 @@ const SettingsForm = () => {
     String(settingsForm?.SLURM?.remote_shallow_zarr ?? "").trim().toLowerCase());
   const workers = String(settingsForm?.SLURM?.remote_shallower_workers ?? "").trim();
   const recoveryWindow = String(settingsForm?.SLURM?.ssh_recovery_timeout ?? DEFAULT_SSH_RECOVERY_TIMEOUT).trim();
-  const invalidRecoveryWindow = recoveryWindow !== "" && !/^[0-9]+$/.test(recoveryWindow);
-  const notWholeNumber = (value) => !/^[0-9]*$/.test(String(value ?? "").trim());
+  const invalidRecoveryWindow = notWholeNumber(recoveryWindow);
   const invalidClusterStatusInterval = notWholeNumber(settingsForm?.SLURM?.cluster_status_interval);
   const invalidClusterStatusRetention = notWholeNumber(settingsForm?.SLURM?.cluster_status_retention_days);
   const invalidShallowWorkers = state.ui?.shallow_zarr_enabled && remoteShallowEnabled &&
@@ -1095,10 +1097,10 @@ const SettingsForm = () => {
             "History (days)",
             "SLURM.cluster_status_retention_days",
             settingsForm.SLURM?.cluster_status_retention_days,
-            "30",
+            DEFAULT_CLUSTER_STATUS_RETENTION_DAYS,
             <>
               Days of check history to keep in the tracking database, for later charts of cluster load.
-              Leave blank for the default of 30 days; 0 keeps no history.
+              Leave blank for the default of {DEFAULT_CLUSTER_STATUS_RETENTION_DAYS} days; 0 keeps no history.
               {invalidClusterStatusRetention && <span role="alert" className="block text-red-600">
                 History must be a whole number of days, zero or greater, or blank for the default.
               </span>}

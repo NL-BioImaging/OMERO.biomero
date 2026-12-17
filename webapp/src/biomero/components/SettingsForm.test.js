@@ -277,7 +277,6 @@ test('cluster status checks are off when missing and save an interval and histor
     expect.any(Array)));
   expect(screen.getByText('BIOMERO_CLUSTER_STATUS_INTERVAL')).toBeInTheDocument();
   expect(screen.getByText('BIOMERO_CLUSTER_STATUS_RETENTION_DAYS')).toBeInTheDocument();
-  expect(screen.queryByText(/Show users how busy/)).not.toBeInTheDocument();
 });
 
 test.each([

@@ -15,6 +15,7 @@ from omeroweb.webclient.decorators import login_required
 from omero.rtypes import unwrap, rbool, wrap, rlong, rlist
 import omero.model
 
+from biomero.database import ClusterStatus
 from biomero.detached import detached_mode_enabled
 from .cluster_status import read_current_cluster_status, request_refresh
 from .config_validation import UI_ALLOW_DANGEROUS_JOBS, UI_MAX_BATCH_JOBS
@@ -805,22 +806,16 @@ def get_slurm_status(request, conn=None, **kwargs):
     current stored status (checks off, none stored yet or too old), loads the
     run-workflow script's parameters instead, which asks the cluster.
     """
-    import logging
-    logger = logging.getLogger(__name__)
-    
-    # Use the main workflow script name - same approach as run_workflow_script
-    script_name = constants.RUN_WF_SCRIPT  # Contains all workflow version info
-    
+    # The main workflow script holds all workflow version info.
+    script_name = constants.RUN_WF_SCRIPT
     logger.info(f"Starting SLURM status check for script: {script_name}")
     roi_capability = {
         "available": False,
         "reason": "ROI capability could not be checked.",
     }
-    
+
     try:
         scriptService = conn.getScriptService()
-        
-        # Find the script by name (same approach as run_workflow_script)
         scripts = scriptService.getScripts()
         roi_capability = get_roi_script_capability(scriptService, scripts)
         script = find_script_by_name(scripts, script_name)
@@ -828,16 +823,11 @@ def get_slurm_status(request, conn=None, **kwargs):
         if not script:
             error_msg = f"SLURM script '{script_name}' not found on server"
             logger.error(error_msg)
-            return JsonResponse({
-                "status": "offline",
-                "message": error_msg,
-                "last_checked": datetime.datetime.now().isoformat(),
-                "icon": "error",
-                "intent": "danger",
-                "workflow_versions": {},
-                "capabilities": {"roi_postprocessing": roi_capability},
-            })
-        
+            status = offline_status(
+                datetime.datetime.now().isoformat(), error_msg)
+            status["capabilities"] = {"roi_postprocessing": roi_capability}
+            return JsonResponse(status)
+
         stored = read_current_cluster_status()
         if stored is not None:
             status = stored_cluster_status_response(stored, roi_capability)
@@ -845,39 +835,11 @@ def get_slurm_status(request, conn=None, **kwargs):
                         f"{status['last_checked']}: {status['status']}")
             return JsonResponse(status)
 
-        # Get the script ID and fetch params
         script_id = int(unwrap(script.id))
         logger.info(f"Found script with ID: {script_id}")
-        
         params = scriptService.getParams(script_id)
-        logger.info(f"Retrieved script parameters successfully")
-        logger.info(f"Retrieved script parameters")
-        
-        # Extract workflow versions from params
-        workflow_versions = {}
-        
-        # Parse the params inputs to find workflow versions
-        if hasattr(params, 'inputs') and params.inputs:
-            for key, param in params.inputs.items():
-                # Look for version parameters (e.g., "stardist_Version", "cellpose_Version")
-                if key.endswith('_Version') and hasattr(param, 'values') and param.values:
-                    # Extract workflow name (remove "_Version" suffix)
-                    workflow_name = key.replace('_Version', '')
-                    
-                    # Extract available versions from the values list
-                    versions = []
-                    if hasattr(param.values, '_val'):
-                        for version_obj in param.values._val:
-                            if hasattr(version_obj, '_val'):
-                                versions.append(version_obj._val)
-                    
-                    if versions:
-                        workflow_versions[workflow_name] = {
-                            'available_versions': versions,
-                            'latest_version': versions[0] if versions else None  # Assume first is latest
-                        }
-        
-        total_workflows = len(workflow_versions)
+        logger.info("Retrieved script parameters")
+        workflow_versions = workflow_versions_from_params(params)
         status = {
             "status": "online",
             "message": slurm_online_message(workflow_versions),
@@ -887,44 +849,85 @@ def get_slurm_status(request, conn=None, **kwargs):
             "workflow_versions": workflow_versions,
             "capabilities": {"roi_postprocessing": roi_capability},
         }
-        
-        logger.info(f"SLURM status check successful. Status: {status['status']}, Workflows: {total_workflows}")
-        
+        logger.info(f"SLURM status check successful. Status: "
+                    f"{status['status']}, Workflows: {len(workflow_versions)}")
+
     except Exception as e:
         error_msg = str(e)
         logger.error(f"SLURM status check failed: {error_msg}", exc_info=True)
-        if "NoValidConnectionsError" in error_msg or "Connection refused" in error_msg or "timed out" in error_msg.lower():
-            status = {
-                "status": "offline",
-                "message": "SLURM cluster is offline or unreachable",
-                "last_checked": datetime.datetime.now().isoformat(),
-                "icon": "error",
-                "intent": "danger",
-                "workflow_versions": {}
-            }
-        elif "Can't find params" in error_msg or "ValidationException" in error_msg:
-            # Script crashed on load — SLURM may be fine but the script has an error
-            status = {
-                "status": "unknown",
-                "message": "Run-workflow script failed to load — check script logs for details",
-                "last_checked": datetime.datetime.now().isoformat(),
-                "icon": "warning-sign",
-                "intent": "warning",
-                "workflow_versions": {}
-            }
+        last_checked = datetime.datetime.now().isoformat()
+        if ("NoValidConnectionsError" in error_msg
+                or "Connection refused" in error_msg
+                or "timed out" in error_msg.lower()):
+            status = offline_status(last_checked)
+        elif ("Can't find params" in error_msg
+              or "ValidationException" in error_msg):
+            # Script crashed on load: SLURM may be fine but the script has an
+            # error.
+            status = unknown_status(
+                last_checked,
+                "Run-workflow script failed to load — check script logs for "
+                "details")
         else:
-            status = {
-                "status": "unknown",
-                "message": f"SLURM status check failed: {error_msg}",
-                "last_checked": datetime.datetime.now().isoformat(),
-                "icon": "warning-sign",
-                "intent": "warning",
-                "workflow_versions": {}
-            }
-    
+            status = unknown_status(
+                last_checked, f"SLURM status check failed: {error_msg}")
+
     status.setdefault(
         "capabilities", {"roi_postprocessing": roi_capability})
     return JsonResponse(status)
+
+
+def offline_status(last_checked: str,
+                   message: str = "SLURM cluster is offline or unreachable"
+                   ) -> dict:
+    """Return the status response of an offline cluster.
+
+    Args:
+        last_checked (str): ISO time of the check.
+        message (str): What the user sees.
+    """
+    return {"status": "offline", "message": message,
+            "last_checked": last_checked, "icon": "error",
+            "intent": "danger", "workflow_versions": {}}
+
+
+def unknown_status(last_checked: str, message: str) -> dict:
+    """Return the status response when the check itself failed.
+
+    Args:
+        last_checked (str): ISO time of the check.
+        message (str): What the user sees.
+    """
+    return {"status": "unknown", "message": message,
+            "last_checked": last_checked, "icon": "warning-sign",
+            "intent": "warning", "workflow_versions": {}}
+
+
+def workflow_versions_from_params(params) -> dict:
+    """Read the workflow versions from the run-workflow script's parameters.
+
+    Args:
+        params: The script's parameters, as ``getParams`` returns them; each
+            ``<workflow>_Version`` input lists the installed versions.
+
+    Returns:
+        dict: ``{workflow: {"available_versions": [...],
+        "latest_version": ...}}``, for workflows with an installed version;
+        the first listed version counts as the latest.
+    """
+    workflow_versions = {}
+    for key, param in (getattr(params, 'inputs', None) or {}).items():
+        if not (key.endswith('_Version') and getattr(param, 'values', None)):
+            continue
+        versions = [version._val
+                    for version in getattr(param.values, '_val', [])
+                    if hasattr(version, '_val')]
+        if versions:
+            workflow_versions[key.replace('_Version', '')] = {
+                'available_versions': versions,
+                'latest_version': versions[0],
+            }
+    return workflow_versions
 
 
 def slurm_online_message(workflow_versions: dict) -> str:
@@ -940,11 +943,12 @@ def slurm_online_message(workflow_versions: dict) -> str:
             f"{unavailable_workflows} unavailable.")
 
 
-def stored_cluster_status_response(status, roi_capability: dict) -> dict:
+def stored_cluster_status_response(status: ClusterStatus,
+                                   roi_capability: dict) -> dict:
     """Build the status response from a stored cluster status.
 
     Args:
-        status (biomero.database.ClusterStatus): The worker's last check.
+        status (ClusterStatus): The worker's last check.
         roi_capability (dict): Whether the Labels2Rois script is installed.
 
     Returns:
@@ -957,12 +961,7 @@ def stored_cluster_status_response(status, roi_capability: dict) -> dict:
         "stored": True,
     }
     if not status.reachable:
-        return {**response,
-                "status": "offline",
-                "message": "SLURM cluster is offline or unreachable",
-                "icon": "error",
-                "intent": "danger",
-                "workflow_versions": {},
+        return {**offline_status(response["last_checked"]), **response,
                 "queue_load": None}
     # Highest version first, as the run-workflow script offers them; a
     # workflow without an installed version is left out, as there.

@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, useTransition } from "react";
 import {
-  Callout,
   DialogBody,
   H6,
   InputGroup,
@@ -18,12 +17,17 @@ import {
   Tag,
   Spinner,
   SpinnerSize,
+  NonIdealState,
 } from "@blueprintjs/core";
-import { fetchPlateImages } from "../../apiService";
-import DatasetSelectWithPopover from "./DatasetSelectWithPopover";
+import DatasetSelectWithPopover, { CONFIRM_SELECTION_LABEL } from "./DatasetSelectWithPopover";
 import { useAppContext } from "../../AppContext";
 import { WorkflowStepIntro } from "./HistoryFeedback";
 import { workflowImages, reconcileImageSelection } from "./workflowImageCache";
+
+const DATASET_SELECTION_HINT =
+  `Click a dataset or plate to select it, then press ${CONFIRM_SELECTION_LABEL}. ` +
+  "Its images appear below the picker, where you can switch off single images.";
+const NO_IMAGES_IN_SELECTION = "The selected datasets or plates contain no images.";
 
 /**
  * Renders a single thumbnail lazily — only requests the image when it scrolls
@@ -249,43 +253,52 @@ const WorkflowInput = () => {
     };
   }, [state.config]);
 
+  // Images come from the full lists in inputContainerImages. Never use the
+  // tree's children here: the tree loads only the first page of a dataset.
   // Build imageId → dataset node lookup so each image knows its parent dataset
   const datasetByImageId = useMemo(() => {
     const map = {};
     (state.inputDatasets || []).forEach((ds) => {
-      const node = state.omeroFileTreeData[ds.index];
-      if (node?.children) {
-        workflowImages(state.omeroFileTreeData, node.children).forEach((img) => { map[img.id] = ds; });
-      }
+      workflowImages(state.omeroFileTreeData, state.inputContainerImages?.[ds.index]?.images)
+        .forEach((img) => { map[img.id] = ds; });
     });
     return map;
-  }, [state.inputDatasets, state.omeroFileTreeData]);
+  }, [state.inputDatasets, state.inputContainerImages, state.omeroFileTreeData]);
 
-  // Load images when datasets change
+  // Show the images of the selected datasets/plates, plus those of a reused run
   useEffect(() => {
-    const currentDatasetIds = state.inputDatasets?.map((ds) => ds.index) || [];
-
-    // Remove images of datasets not in inputDatasets
-    const filteredImages = Object.entries(state.omeroFileTreeData || {})
-      .filter(([key]) => currentDatasetIds.includes(key))
-      .flatMap(([, datasetNode]) => workflowImages(state.omeroFileTreeData, datasetNode.children));
-
-    const images = [...new Map([...(state.historicalInputImages || []), ...filteredImages]
+    const selectedImages = (state.inputDatasets || []).flatMap((ds) =>
+      workflowImages(state.omeroFileTreeData, state.inputContainerImages?.[ds.index]?.images));
+    const images = [...new Map([...(state.historicalInputImages || []), ...selectedImages]
       .map(image => [image.id, image])).values()];
     updateState({ images });
+  }, [state.inputDatasets, state.historicalInputImages, state.inputContainerImages]);
 
-    // Load images for datasets missing children in omeroFileTreeData
-    state.inputDatasets?.forEach((dataset) => {
-      const treeNode = state.omeroFileTreeData[dataset.index];
+  // Load the full image list of each newly selected dataset/plate and forget
+  // the lists of deselected ones, so selecting a dataset again reloads it.
+  // Runs only when the selection changes: the loader's own writes to
+  // inputContainerImages must not start another load.
+  useEffect(() => {
+    const loaded = state.inputContainerImages || {};
+    const selected = state.inputDatasets || [];
+    selected
+      .filter((dataset) => !(dataset.index in loaded))
+      .forEach((dataset) => loadImagesForDataset({
+        dataset,
+        group: state.user.active_group_id,
+      }));
 
-      if (!treeNode || workflowImages(state.omeroFileTreeData, treeNode.children).length === 0) {
-        loadImagesForDataset({
-          dataset: dataset,
-          group: state.user.active_group_id,
-        }); // Fetch only if not already loaded
-      }
-    });
-  }, [state.inputDatasets, state.historicalInputImages]);
+    const selectedKeys = new Set(selected.map((dataset) => dataset.index));
+    const deselectedKeys = Object.keys(loaded).filter((key) => !selectedKeys.has(key));
+    if (deselectedKeys.length > 0) {
+      updateState((latest) => ({
+        inputContainerImages: Object.fromEntries(
+          Object.entries(latest.inputContainerImages || {})
+            .filter(([key]) => !deselectedKeys.includes(key))
+        ),
+      }));
+    }
+  }, [state.inputDatasets]);
 
   // Load thumbnails and sync image selection when images list changes
   useEffect(() => {
@@ -623,6 +636,8 @@ const WorkflowInput = () => {
             }}
             multiSelect={true}
             allowedCategories={["datasets", "plates"]}
+            selectionHint={DATASET_SELECTION_HINT}
+            selectContainerOfImage={true}
             onClear={() => {
               updateState({ inputDatasets: [], images: [], historicalInputImages: [] });
               updateWIS({ selectedImageIds: [] });
@@ -697,6 +712,14 @@ const WorkflowInput = () => {
         )}
         
       </div>
+      {inputMode === "images" && !hasImageSources && (
+        <NonIdealState
+          icon="media"
+          title="No images selected yet"
+          description="Select one or more datasets or plates above. Their images appear here, all switched on, so you can leave out the ones you do not need."
+          className="mt-4"
+        />
+      )}
       {inputMode === "images" && hasImageSources && (
         <>
             {/* Filter bar and buttons */}
@@ -988,7 +1011,7 @@ const WorkflowInput = () => {
                   </>
                 ) : (
                   <p className="bp5-text-muted text-xs">
-                    No images match your search.
+                    {NO_IMAGES_IN_SELECTION}
                   </p>
                 )}
               </div>
@@ -1056,7 +1079,7 @@ const WorkflowInput = () => {
                     </>
                   ) : (
                     <p className="bp5-text-muted text-xs col-span-4">
-                      No images match your search.
+                      {NO_IMAGES_IN_SELECTION}
                     </p>
                   )}
                 </div>

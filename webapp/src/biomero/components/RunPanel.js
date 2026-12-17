@@ -32,6 +32,12 @@ import PreviousRuns from "./PreviousRuns";
 import { fetchWorkflowHistory } from "../../apiService";
 import { prepareHistoryRun, historyContext } from "../runHistory";
 import { HistoryDialogTitle } from "./HistoryFeedback";
+import {
+  CONTAINER_IMAGES_COMPLETE,
+  CONTAINER_IMAGES_FAILED,
+  CONTAINER_IMAGES_LOADING,
+  inputImagesStatus,
+} from "./workflowImageCache";
 
 const DescriptionWithToggle = ({ description }) => {
   const [isExpanded, setIsExpanded] = useState(false);
@@ -257,6 +263,13 @@ const RunPanel = ({ onWorkflowError }) => {
   useEffect(() => {
     setIsNextDisabled(state.formData?.IDs?.length === 0 || apiLoading);
   }, [state.formData?.IDs, apiLoading]);
+
+  // Next stays disabled until every selected dataset or plate has its full
+  // image list: one loader finishing does not mean all of them have.
+  const inputImages = (state.formData?.workflowMode || "images") === "images"
+    ? inputImagesStatus(state.inputDatasets, state.inputContainerImages)
+    : CONTAINER_IMAGES_COMPLETE;
+  const imagesLoading = apiLoading || inputImages === CONTAINER_IMAGES_LOADING;
 
   useEffect(() => {
     setIsFileInputNextDisabled(
@@ -750,10 +763,12 @@ const RunPanel = ({ onWorkflowError }) => {
               </>
             }
             nextButtonProps={{
-              disabled: isNextDisabled,
-              icon: apiLoading ? <Spinner size={14} /> : undefined,
-              text: apiLoading ? "Loading images…" : "Next",
-              title: apiLoading ? "Wait for all images to finish loading" : undefined,
+              disabled: isNextDisabled || inputImages !== CONTAINER_IMAGES_COMPLETE,
+              icon: imagesLoading ? <Spinner size={14} /> : undefined,
+              text: imagesLoading ? "Loading images…" : "Next",
+              title: inputImages === CONTAINER_IMAGES_FAILED
+                ? "Some selected datasets or plates could not be loaded. Remove them and select them again."
+                : imagesLoading ? "Wait for all images to finish loading" : undefined,
             }}
           />
 

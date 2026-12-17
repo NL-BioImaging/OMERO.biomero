@@ -143,6 +143,12 @@ export const fetchConfig = async () => {
   return apiRequest(urls.api_config, "GET", null, { params: { _: new Date().getTime() } });
 };
 
+// Admin only: the configured Slurm resources of each workflow's CPU and GPU run.
+export const fetchWorkflowResources = async () => {
+  const { urls } = getDjangoConstants();
+  return apiRequest(urls.api_workflow_resources, "GET");
+};
+
 export const fetchSlurmStatus = async () => {
   const { urls } = getDjangoConstants();
   return apiRequest(urls.api_slurm_status, "GET");

@@ -1,4 +1,5 @@
 import json
+import os
 import configparser
 import sys
 import types
@@ -710,3 +711,125 @@ class AdminConfigTests(TestCase):
         f = self._tmpdir / "temp.ini"
         f.write_text(content)
         return str(f)
+
+
+def _raw_workflow_resources():
+    from omero_biomero import admin_views
+
+    fn = admin_views.workflow_resources
+    while hasattr(fn, "__wrapped__"):
+        fn = fn.__wrapped__
+    return fn
+
+
+class WorkflowResourcesTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        _ensure_stub_modules()
+
+    def _get(self, client_class, is_admin=True):
+        with patch("omero_biomero.admin_views.SlurmClient", client_class):
+            return _raw_workflow_resources()(
+                SimpleNamespace(method="GET"),
+                conn=_fake_conn(is_admin=is_admin, user_id=7, username="alice"),
+            )
+
+    def _stub_client(self):
+        from biomero.cluster_load import JobResources
+
+        class StubSlurm:
+            slurm_model_images = {"cellpose": "i", "stardist": "i"}
+            inject_gpu_flag = True
+            seen = []
+
+            @classmethod
+            def from_config(cls, **kwargs):
+                cls.seen.append(kwargs)
+                return cls()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def get_workflow_resources(self, name, use_gpu=None):
+                if name == "stardist":
+                    return JobResources("gpu-old", "gpu:1", None, True)
+                if use_gpu:
+                    return JobResources("gpu", "gpu:a100:1", None, True)
+                return JobResources("batch", None, None, False)
+
+        return StubSlurm
+
+    def test_member_gets_403_and_no_client_is_built(self):
+        stub = self._stub_client()
+
+        response = self._get(stub, is_admin=False)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(stub.seen, [])
+        self.assertNotIn(b"gpu", response.content)
+
+    def test_admin_gets_cpu_and_gpu_resources_per_workflow(self):
+        stub = self._stub_client()
+
+        response = self._get(stub)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(stub.seen, [{"config_only": True}])
+        data = json.loads(response.content)
+        self.assertTrue(data["injectGpuFlag"])
+        by_name = {row["name"]: row for row in data["workflows"]}
+        self.assertEqual(by_name["cellpose"]["cpu"], {
+            "partition": "batch", "gres": None, "gpus": None,
+            "requestsGpu": False})
+        self.assertEqual(by_name["cellpose"]["gpu"]["gres"], "gpu:a100:1")
+        self.assertTrue(by_name["stardist"]["cpu"]["requestsGpu"])
+        self.assertEqual(by_name["stardist"]["cpu"], by_name["stardist"]["gpu"])
+
+    def test_failure_is_sanitized(self):
+        stub = self._stub_client()
+        stub.from_config = classmethod(
+            lambda cls, **kw: (_ for _ in ()).throw(
+                RuntimeError("secret /path/key")))
+
+        response = self._get(stub)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn(b"secret", response.content)
+
+    def test_config_only_client_resolves_the_saved_settings(self):
+        from biomero import SlurmClient
+        if not hasattr(SlurmClient, "get_workflow_resources"):
+            self.skipTest("biomero without get_workflow_resources()")
+        tmp = Path(tempfile.mkdtemp(prefix="wf_res_test_"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        ini = tmp / "slurm-config.ini"
+        ini.write_text(
+            "[SSH]\nhost=localhost\n"
+            "[SLURM]\ninject_gpu_flag=true\nslurm_default_partition=batch\n"
+            "gpu_partition=gpu\ngpu_gres=gpu:a100:1\n"
+            "slurm_data_path=/d\nslurm_images_path=/i\n"
+            "slurm_converters_path=/c\nslurm_script_path=/s\n"
+            "slurm_script_repo=https://github.com/NL-BioImaging/slurm-scripts\n"
+            "[WORKFLOWS]\ncellpose=cellpose\ncellpose_repo=https://github.com/x/y\n"
+            "cellpose_job=jobs/c.sh\ncellpose_job_gres=gpu:wf:1\n")
+        original = SlurmClient.from_config
+        with patch.dict(os.environ, {"SQLALCHEMY_URL": "sqlite:///:memory:"}), \
+                patch.object(SlurmClient, "from_config",
+                             lambda **kw: original(configfile=str(ini), **kw)), \
+                patch.object(SlurmClient, "generic_descriptor_from_github",
+                             lambda self, name: {"container-image": {
+                                 "image": "user/image"}}):
+            response = _raw_workflow_resources()(
+                SimpleNamespace(method="GET"), conn=_fake_conn())
+        self.assertEqual(response.status_code, 200, response.content)
+        data = json.loads(response.content)
+        row = next(r for r in data["workflows"] if r["name"] == "cellpose")
+        # The workflow's own gres also applies to its CPU runs.
+        self.assertEqual(row["cpu"]["gres"], "gpu:wf:1")
+        self.assertTrue(row["cpu"]["requestsGpu"])
+        self.assertEqual(row["cpu"]["partition"], "batch")
+        self.assertEqual(row["gpu"]["partition"], "gpu")

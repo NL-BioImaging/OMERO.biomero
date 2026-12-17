@@ -56,6 +56,7 @@ jest.mock("@blueprintjs/core", () => {
   };
 });
 
+jest.mock("./WorkflowResources", () => () => null);
 jest.mock("./CollapsibleSection", () => ({ children }) => <section>{children}</section>);
 jest.mock("./ConfigSection", () => ({ onAddItem, title, items, onItemChange, onDeleteItem, onResetItem, onRepoBlur }) => (
   <div>

@@ -56,6 +56,7 @@ export const getDjangoConstants = () => {
     workflows: "/omero_biomero/api/analyzer/workflows/",
     workflow_metadata: "/omero_biomero/api/analyzer/workflows/_/",
     api_config: "/omero_biomero/api/biomero/admin/config/",
+    api_workflow_resources: "/omero_biomero/api/admin/workflow-resources/",
     api_run_workflow: "/omero_biomero/api/analyzer/workflows/", // append <name>/jobs/
     workflow_history: "/omero_biomero/api/analyzer/history/",
     get_workflows: "/omero_biomero/api/analyzer/scripts/",

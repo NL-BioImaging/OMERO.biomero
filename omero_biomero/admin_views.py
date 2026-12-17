@@ -441,3 +441,46 @@ def admin_config(request, conn=None, **kwargs):
     else:
         logger.error("Unsupported HTTP method for 'config' endpoint")
         return HttpResponseBadRequest("Unsupported HTTP method. Use GET or POST.")
+
+
+@login_required()
+@require_http_methods(["GET"])
+def workflow_resources(request, conn=None, **kwargs):
+    """GET /api/admin/workflow-resources/ → the configured Slurm resources.
+
+    Admin only. For each workflow, the partition, gres and gpus that the
+    ``sbatch`` line of a CPU run and of a GPU run gets, resolved by BIOMERO
+    core from the saved configuration of this web process, so it needs no
+    Slurm connection. ``injectGpuFlag`` tells whether a run's CPU/GPU choice
+    changes anything.
+    """
+    if not conn.isAdmin():
+        return JsonResponse({"error": "Unauthorized request"}, status=403)
+
+    def describe(resources):
+        return {
+            "partition": resources.partition,
+            "gres": resources.gres,
+            "gpus": resources.gpus,
+            "requestsGpu": resources.requests_gpu,
+        }
+
+    try:
+        with SlurmClient.from_config(config_only=True) as slurm_client:
+            workflows = [
+                {
+                    "name": name,
+                    "cpu": describe(
+                        slurm_client.get_workflow_resources(name, False)),
+                    "gpu": describe(
+                        slurm_client.get_workflow_resources(name, True)),
+                }
+                for name in slurm_client.slurm_model_images
+            ]
+            inject_gpu_flag = bool(slurm_client.inject_gpu_flag)
+    except Exception:
+        logger.exception("Error resolving the workflow resources")
+        return JsonResponse(
+            {"error": "Could not resolve the workflow resources"}, status=500)
+    return JsonResponse(
+        {"workflows": workflows, "injectGpuFlag": inject_gpu_flag})

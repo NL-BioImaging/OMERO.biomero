@@ -246,11 +246,6 @@ class TusUploadView(View):
         response["Tus-Version"] = self.TUS_VERSION
         response["Tus-Extension"] = self.TUS_EXTENSION
         response["Tus-Max-Size"] = str(self.TUS_MAX_SIZE)
-        response["Access-Control-Allow-Methods"] = "POST, HEAD, PATCH, OPTIONS, DELETE"
-        response["Access-Control-Allow-Headers"] = (
-            "Tus-Resumable, Upload-Length, Upload-Metadata, "
-            "Upload-Offset, Content-Type, X-CSRFToken"
-        )
         response["Access-Control-Expose-Headers"] = (
             "Tus-Resumable, Upload-Offset, Upload-Length, Location, Upload-Filename"
         )

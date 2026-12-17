@@ -1,3 +1,7 @@
+// Copyright (c) 2026 the OMERO.biomero contributors.
+// Licensed under the GNU Affero General Public License v3.0 or later; see the
+// LICENSE file in the repository root.
+
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Callout, HTMLTable, Spinner, Tag } from "@blueprintjs/core";
 import { fetchWorkflowResources } from "../../apiService";

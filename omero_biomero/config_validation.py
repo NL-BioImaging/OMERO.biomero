@@ -9,6 +9,22 @@ from urllib.parse import urlsplit
 UI_MAX_BATCH_JOBS = "max_batch_jobs"
 UI_ALLOW_DANGEROUS_JOBS = "allow_dangerous_jobs"
 
+# [SLURM] settings that BIOMERO reads as whole numbers, with their errors.
+SLURM_WHOLE_NUMBER_MESSAGES = {
+    "ssh_recovery_timeout": (
+        "Recovery window must be a whole number of seconds, zero or greater, "
+        "or blank for the default."
+    ),
+    "cluster_status_interval": (
+        "Check interval must be a whole number of seconds, "
+        "or blank or 0 to turn the checks off."
+    ),
+    "cluster_status_retention_days": (
+        "History must be a whole number of days, zero or greater, "
+        "or blank for the default."
+    ),
+}
+
 
 class ConfigValidationError(ValueError):
     def __init__(self, fields):
@@ -62,14 +78,13 @@ def validate_ini_sections(sections, *, complete=False):
             elif isinstance(value, str) and re.search(r"[\r\n\x00]", value):
                 fields[field] = "Use a single-line value; remove unexpected line breaks."
 
-        if section == "SLURM" and "ssh_recovery_timeout" in values:
-            timeout = values["ssh_recovery_timeout"]
-            if (isinstance(timeout, bool) or
-                    not re.fullmatch(r"[0-9]*", str(timeout).strip())):
-                fields["SLURM.ssh_recovery_timeout"] = (
-                    "Recovery window must be a whole number of seconds, zero or greater, "
-                    "or blank for the default."
-                )
+        if section == "SLURM":
+            for key, message in SLURM_WHOLE_NUMBER_MESSAGES.items():
+                value = values.get(key)
+                if key in values and (
+                        isinstance(value, bool) or
+                        not re.fullmatch(r"[0-9]*", str(value).strip())):
+                    fields[f"SLURM.{key}"] = message
 
         if section == "UI" and "original_pixels_not_required_workflows" in values:
             try:

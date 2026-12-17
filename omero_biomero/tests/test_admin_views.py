@@ -683,6 +683,32 @@ class AdminConfigTests(TestCase):
                 self.assertIn("SLURM.ssh_recovery_timeout", json.loads(response.content)["fields"])
                 self.assertEqual((ini.read_bytes(), json_config.read_bytes()), before)
 
+    def test_cluster_status_settings_round_trip(self):
+        ini = Path(self._create_tempfile("[SLURM]\nkeep=value\n"))
+        for key in ("cluster_status_interval", "cluster_status_retention_days"):
+            for value in ("", "0", "60"):
+                with self.subTest(key=key, value=value):
+                    response = self._post_config(
+                        {"config": {"SLURM": {key: value}}}, ini)
+                    self.assertEqual(response.status_code, 200)
+                    parsed = configparser.ConfigParser()
+                    parsed.read(ini)
+                    self.assertEqual(parsed["SLURM"][key], value)
+                    self.assertEqual(parsed["SLURM"]["keep"], "value")
+
+    def test_invalid_cluster_status_settings_keep_existing_configuration(self):
+        for key in ("cluster_status_interval", "cluster_status_retention_days"):
+            for value in ("-1", "1.5", "1m", True, None):
+                with self.subTest(key=key, value=value):
+                    ini = Path(self._create_tempfile("[SLURM]\nkeep=value\n"))
+                    before = ini.read_bytes()
+                    response = self._post_config(
+                        {"config": {"SLURM": {key: value}}}, ini)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn(f"SLURM.{key}",
+                                  json.loads(response.content)["fields"])
+                    self.assertEqual(ini.read_bytes(), before)
+
     def test_invalid_ini_does_not_partially_save_json(self):
         ini = Path(self._create_tempfile("[SLURM]\nkeep=value\n"))
         json_config = self._tmpdir / "config.json"

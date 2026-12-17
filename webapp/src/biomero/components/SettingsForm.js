@@ -27,6 +27,9 @@ import { checkModelVersions, clearGitHubCache, slugify, fetchWorkflowMetadata } 
 import { getDeletedConfigOptions, validateWorkflowRows } from "../configAdmin";
 
 const DEFAULT_SSH_RECOVERY_TIMEOUT = "900";
+// BIOMERO core's default when cluster_status_retention_days is blank.
+const DEFAULT_CLUSTER_STATUS_RETENTION_DAYS = "30";
+const notWholeNumber = (value) => !/^[0-9]*$/.test(String(value ?? "").trim());
 
 /** Inline Tag showing an environment variable name. */
 const EnvVarTag = ({ name }) => (
@@ -148,14 +151,16 @@ const SettingsForm = () => {
     String(settingsForm?.SLURM?.remote_shallow_zarr ?? "").trim().toLowerCase());
   const workers = String(settingsForm?.SLURM?.remote_shallower_workers ?? "").trim();
   const recoveryWindow = String(settingsForm?.SLURM?.ssh_recovery_timeout ?? DEFAULT_SSH_RECOVERY_TIMEOUT).trim();
-  const invalidRecoveryWindow = recoveryWindow !== "" && !/^[0-9]+$/.test(recoveryWindow);
+  const invalidRecoveryWindow = notWholeNumber(recoveryWindow);
+  const invalidClusterStatusInterval = notWholeNumber(settingsForm?.SLURM?.cluster_status_interval);
+  const invalidClusterStatusRetention = notWholeNumber(settingsForm?.SLURM?.cluster_status_retention_days);
   const invalidShallowWorkers = state.ui?.shallow_zarr_enabled && remoteShallowEnabled &&
     workers !== "" && (!/^\d+$/.test(workers) || Number(workers) < 1);
   const invalidZarrVersions = (settingsForm?.WORKFLOWS || []).filter((model, index) =>
     model.useZarrV3 && !getWorkflowInputRequirements(model, descriptorMetadata[index]).requiresZarr);
 
   const hasValidationErrors = () => {
-    return Object.keys(validateWorkflowRows(settingsForm?.WORKFLOWS)).length > 0 || invalidRecoveryWindow || invalidShallowWorkers || invalidZarrVersions.length > 0 || getMaxBatchJobsError() !== null || Object.keys(errors).length > 0 || Object.keys(modelErrors).length > 0;
+    return Object.keys(validateWorkflowRows(settingsForm?.WORKFLOWS)).length > 0 || invalidRecoveryWindow || invalidClusterStatusInterval || invalidClusterStatusRetention || invalidShallowWorkers || invalidZarrVersions.length > 0 || getMaxBatchJobsError() !== null || Object.keys(errors).length > 0 || Object.keys(modelErrors).length > 0;
   };
 
   const validateModelFields = (models, scriptRepo, slurm) => {
@@ -1058,6 +1063,50 @@ const SettingsForm = () => {
               <ExampleNote>7</ExampleNote>
               <EnvVarNote vars={["BIOMERO_SACCT_START_DAYS_AGO"]} />
             </>
+          )}
+        </CollapsibleSection>
+        <CollapsibleSection documentation={ADMIN_HELP.clusterStatus} title={<span className="inline-flex items-center gap-1">Cluster Status <RuntimeIcon /></span>} nested>
+          <div className="bp5-form-group">
+            <div className="bp5-form-content">
+              <div className="bp5-form-helper-text">
+                The BIOMERO worker checks the Slurm cluster on a timer: whether it answers, the installed
+                workflow versions, and how busy the CPU and GPU queues are (free CPUs, free GPUs per type
+                and waiting jobs). Users see the result next to the Slurm status, and the Run tab opens
+                without asking the cluster itself. Without checks, the Run tab asks the cluster as before.
+              </div>
+            </div>
+          </div>
+          {renderEditableField(
+            "Check interval (seconds)",
+            "SLURM.cluster_status_interval",
+            settingsForm.SLURM?.cluster_status_interval,
+            "Off",
+            <>
+              Seconds between checks; 60 suits most clusters. Leave blank or set 0 to turn the checks off.
+              Each check runs a few read-only <code>sinfo</code> and <code>squeue</code> commands over SSH.
+              Applies within a minute of saving; no Slurm Init needed.
+              {invalidClusterStatusInterval && <span role="alert" className="block text-red-600">
+                Check interval must be a whole number of seconds, or blank or 0 to turn the checks off.
+              </span>}
+              <ExampleNote>60</ExampleNote>
+              <EnvVarNote vars={["BIOMERO_CLUSTER_STATUS_INTERVAL"]} />
+            </>,
+            invalidClusterStatusInterval ? "danger" : ""
+          )}
+          {renderEditableField(
+            "History (days)",
+            "SLURM.cluster_status_retention_days",
+            settingsForm.SLURM?.cluster_status_retention_days,
+            DEFAULT_CLUSTER_STATUS_RETENTION_DAYS,
+            <>
+              Days of check history to keep in the tracking database, for later charts of cluster load.
+              Leave blank for the default of {DEFAULT_CLUSTER_STATUS_RETENTION_DAYS} days; 0 keeps no history.
+              {invalidClusterStatusRetention && <span role="alert" className="block text-red-600">
+                History must be a whole number of days, zero or greater, or blank for the default.
+              </span>}
+              <EnvVarNote vars={["BIOMERO_CLUSTER_STATUS_RETENTION_DAYS"]} />
+            </>,
+            invalidClusterStatusRetention ? "danger" : ""
           )}
         </CollapsibleSection>
         <CollapsibleSection documentation={ADMIN_HELP.repositories} title={<span className="inline-flex items-center gap-1">Repositories <SlurmInitIcon /></span>} nested>

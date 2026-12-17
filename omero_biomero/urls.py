@@ -69,6 +69,11 @@ urlpatterns = [
         name="analyzer_slurm_status",
     ),
     path(
+        "api/analyzer/slurm/status/refresh/",
+        analyzer_views.request_slurm_status_refresh,  # POST: check now
+        name="analyzer_slurm_status_refresh",
+    ),
+    path(
         "api/analyzer/attachments/",
         analyzer_views.get_attachments,  # GET: browse OMERO file annotations
         name="analyzer_attachments",

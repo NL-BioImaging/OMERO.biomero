@@ -1,4 +1,5 @@
 const ADMIN_GUIDE = 'https://nl-bioimaging.github.io/NL-BIOMERO/latest/sysadmin/omero-biomero-admin.html';
+const SLURM_GUIDE = 'https://nl-bioimaging.github.io/NL-BIOMERO/latest/sysadmin/slurm-integration.html';
 
 // Keep anchors aligned with the NL-BIOMERO administrator manual.
 export const ADMIN_HELP = {
@@ -7,6 +8,7 @@ export const ADMIN_HELP = {
   sshRecovery: { href: `${ADMIN_GUIDE}#ssh-recovery-window`, label: 'SSH recovery documentation' },
   slurm: { href: `${ADMIN_GUIDE}#slurm-settings`, label: 'Slurm settings documentation' },
   paths: { href: `${ADMIN_GUIDE}#paths`, label: 'Slurm paths documentation' },
+  clusterStatus: { href: `${SLURM_GUIDE}#cluster-status`, label: 'Cluster status documentation' },
   history: { href: `${ADMIN_GUIDE}#sacct-history-window`, label: 'SACCT history documentation' },
   repositories: { href: `${ADMIN_GUIDE}#repositories`, label: 'Workflow repositories documentation' },
   processing: { href: `${ADMIN_GUIDE}#processing-settings`, label: 'Processing settings documentation' },

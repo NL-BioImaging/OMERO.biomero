@@ -514,6 +514,8 @@ const ModelCard = ({
               <code>gpu_partition</code> / <code>gpu_gres</code> / <code>gpu_gpus</code> from
               Slurm Settings — or override them per-workflow using the sbatch parameters below
               (e.g. <code>partition=gpu_a100</code>, <code>gres=gpu:a100:1</code>).
+              If the workflow offers a GPU option and Inject GPU Flag is on, users can switch
+              CPU or GPU per run; this is the choice their run form starts with.
             </span>
           </div>
           <Switch

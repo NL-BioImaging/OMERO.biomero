@@ -849,6 +849,8 @@ class AnalyzerViewsTests(TestCase):
     def test_list_workflows_success(self):
         class StubSlurm(self._StubSlurmBase):
             slurm_model_images = {"wfA": "img", "wfB": "img2"}
+            slurm_model_use_gpu = {"wfa": True}
+            inject_gpu_flag = True
 
         with patch("omero_biomero.analyzer_views.SlurmClient", StubSlurm):
             view = _raw("list_workflows")
@@ -857,6 +859,10 @@ class AnalyzerViewsTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         data = json.loads(resp.content)
         self.assertCountEqual(data["workflows"], ["wfA", "wfB"])
+        self.assertEqual(data["computeOptions"], {
+            "wfA": {"gpuDefault": True, "gpuPerRun": True},
+            "wfB": {"gpuDefault": False, "gpuPerRun": True},
+        })
 
     def test_list_workflows_error(self):
         class StubSlurmError(self._StubSlurmBase):
@@ -901,6 +907,23 @@ class AnalyzerViewsTests(TestCase):
         data = json.loads(resp.content)
         self.assertIn("inputs", data)
         self.assertIn("githubUrl", data)
+
+    def test_workflow_compute_options_follow_the_admin_gpu_policy(self):
+        from omero_biomero.analyzer_views import workflow_compute_options
+
+        cases = [
+            ({"wfa": True}, True, {"gpuDefault": True, "gpuPerRun": True}),
+            ({"wfa": False}, True, {"gpuDefault": False, "gpuPerRun": True}),
+            ({}, True, {"gpuDefault": False, "gpuPerRun": True}),
+            ({"wfa": True}, False, {"gpuDefault": True, "gpuPerRun": False}),
+            ({"other": True}, False, {"gpuDefault": False, "gpuPerRun": False}),
+        ]
+        for use_gpu, inject, expected in cases:
+            with self.subTest(use_gpu=use_gpu, inject=inject):
+                # Core keys the per-workflow defaults by lowercase name.
+                sc = SimpleNamespace(slurm_model_use_gpu=use_gpu,
+                                     inject_gpu_flag=inject)
+                self.assertEqual(workflow_compute_options(sc, "wfA"), expected)
 
     # GitHub URL is provided by get_workflow_metadata in field 'githubUrl'
 

@@ -3,9 +3,7 @@ import json
 import logging
 import os
 import re
-import time
 from django.core.cache import cache
-from django.core.cache.backends.locmem import LocMemCache
 
 
 from biomero import SlurmClient
@@ -18,25 +16,11 @@ from omero.rtypes import unwrap, rbool, wrap, rlong, rlist
 import omero.model
 
 from biomero.detached import detached_mode_enabled
+from .cluster_status import read_current_cluster_status, request_refresh
 from .config_validation import UI_ALLOW_DANGEROUS_JOBS, UI_MAX_BATCH_JOBS
 from .utils import parse_bool_env
 
 logger = logging.getLogger(__name__)
-
-# OMERO.web's default Django cache is a no-op (DummyCache), so the Slurm queue
-# load is kept in this process's memory instead: each OMERO.web worker runs the
-# queue load script at most once per QUEUE_LOAD_CACHE_SECONDS, however many
-# users look at it.
-QUEUE_LOAD_CACHE_SECONDS = 60
-QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS = 30
-QUEUE_LOAD_POLL_SECONDS = 0.5
-# Longer than the script timeout, which starts after the script lookup, so a
-# second request cannot start another run while the first one still waits.
-QUEUE_LOAD_LOCK_SECONDS = QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS + 15
-QUEUE_LOAD_CACHE_KEY = "slurm_queue_load"
-QUEUE_LOAD_STALE_KEY = f"{QUEUE_LOAD_CACHE_KEY}:stale"
-QUEUE_LOAD_LOCK_KEY = f"{QUEUE_LOAD_CACHE_KEY}:lock"
-_queue_load_cache = LocMemCache("omero_biomero_slurm_queue_load", {})
 
 
 # Built-in batch limits, matching the web form when [UI] does not set them.
@@ -816,6 +800,10 @@ def prepare_workflow_parameters(workflow_name, params):
 def get_slurm_status(request, conn=None, **kwargs):
     """
     Check SLURM cluster availability and get workflow version information.
+
+    Uses the status the BIOMERO worker checks on a timer and stores. Without a
+    current stored status (checks off, none stored yet or too old), loads the
+    run-workflow script's parameters instead, which asks the cluster.
     """
     import logging
     logger = logging.getLogger(__name__)
@@ -850,6 +838,13 @@ def get_slurm_status(request, conn=None, **kwargs):
                 "capabilities": {"roi_postprocessing": roi_capability},
             })
         
+        stored = read_current_cluster_status()
+        if stored is not None:
+            status = stored_cluster_status_response(stored, roi_capability)
+            logger.info(f"SLURM status from the stored check of "
+                        f"{status['last_checked']}: {status['status']}")
+            return JsonResponse(status)
+
         # Get the script ID and fetch params
         script_id = int(unwrap(script.id))
         logger.info(f"Found script with ID: {script_id}")
@@ -882,20 +877,10 @@ def get_slurm_status(request, conn=None, **kwargs):
                             'latest_version': versions[0] if versions else None  # Assume first is latest
                         }
         
-        # Count workflow statuses for better messaging
         total_workflows = len(workflow_versions)
-        ready_workflows = sum(1 for versions in workflow_versions.values() 
-                            if versions['latest_version'] and versions['latest_version'].strip())
-        unavailable_workflows = total_workflows - ready_workflows
-        
-        if unavailable_workflows == 0:
-            status_message = f"SLURM cluster is available. {ready_workflows} workflows ready."
-        else:
-            status_message = f"SLURM cluster is available. {ready_workflows} ready, {unavailable_workflows} unavailable."
-        
         status = {
             "status": "online",
-            "message": status_message,
+            "message": slurm_online_message(workflow_versions),
             "last_checked": datetime.datetime.now().isoformat(),
             "icon": "tick-circle",
             "intent": "success",
@@ -942,6 +927,72 @@ def get_slurm_status(request, conn=None, **kwargs):
     return JsonResponse(status)
 
 
+def slurm_online_message(workflow_versions: dict) -> str:
+    """Summarise how many workflows have an installed version."""
+    total_workflows = len(workflow_versions)
+    ready_workflows = sum(
+        1 for versions in workflow_versions.values()
+        if versions['latest_version'] and versions['latest_version'].strip())
+    unavailable_workflows = total_workflows - ready_workflows
+    if unavailable_workflows == 0:
+        return f"SLURM cluster is available. {ready_workflows} workflows ready."
+    return (f"SLURM cluster is available. {ready_workflows} ready, "
+            f"{unavailable_workflows} unavailable.")
+
+
+def stored_cluster_status_response(status, roi_capability: dict) -> dict:
+    """Build the status response from a stored cluster status.
+
+    Args:
+        status (biomero.database.ClusterStatus): The worker's last check.
+        roi_capability (dict): Whether the Labels2Rois script is installed.
+
+    Returns:
+        dict: The same keys as the script-based check, plus ``queue_load``
+        (``None`` when unknown) and ``stored`` (True).
+    """
+    response = {
+        "last_checked": status.checked_at.isoformat(),
+        "capabilities": {"roi_postprocessing": roi_capability},
+        "stored": True,
+    }
+    if not status.reachable:
+        return {**response,
+                "status": "offline",
+                "message": "SLURM cluster is offline or unreachable",
+                "icon": "error",
+                "intent": "danger",
+                "workflow_versions": {},
+                "queue_load": None}
+    # Highest version first, as the run-workflow script offers them; a
+    # workflow without an installed version is left out, as there.
+    workflow_versions = {
+        name: {"available_versions": list(versions),
+               "latest_version": versions[0]}
+        for name, versions in (status.workflow_versions or {}).items()
+        if versions
+    }
+    return {**response,
+            "status": "online",
+            "message": slurm_online_message(workflow_versions),
+            "icon": "tick-circle",
+            "intent": "success",
+            "workflow_versions": workflow_versions,
+            "queue_load": status.queue_load}
+
+
+@login_required()
+@require_http_methods(["POST"])
+def request_slurm_status_refresh(request, conn=None, **kwargs):
+    """Ask the BIOMERO worker to check the Slurm cluster now.
+
+    The worker checks at its next wake-up, within seconds; the page then
+    reads the new status. Repeated requests within seconds of a check, and
+    requests while checks are off, are ignored.
+    """
+    return JsonResponse({"requested": request_refresh()})
+
+
 def find_script_by_name(scripts: list, script_name: str):
     """Return the OMERO script with this file name, or None.
 
@@ -954,144 +1005,6 @@ def find_script_by_name(scripts: list, script_name: str):
     """
     return next((script for script in scripts
                  if unwrap(script.getName()) == script_name), None)
-
-
-def slurm_queue_load_enabled() -> bool:
-    """Return the administrator-managed UI policy; missing or empty stays off."""
-    try:
-        config = SlurmClient.load_config()
-        value = config.get("UI", "show_slurm_queue_load", fallback="")
-        return bool(value.strip()) and config.getboolean(
-            "UI", "show_slurm_queue_load")
-    except Exception as exc:
-        logger.warning(f"Could not read the Slurm queue load policy: {exc}")
-        return False
-
-
-def queue_load_unavailable(reason: str) -> dict:
-    """Response body for a queue load that could not be read."""
-    return {"enabled": True, "available": False, "reason": reason}
-
-
-def run_queue_load_script(conn) -> dict:
-    """Run the queue load script and return its parsed per-resource load.
-
-    The script reads the queue on the worker, which has the SSH access to
-    Slurm that OMERO.web lacks. Waits at most
-    QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS.
-
-    Args:
-        conn (omero.gateway.BlitzGateway): The requesting user's connection.
-
-    Returns:
-        dict: The response body: the CPU and GPU load, or why it is missing.
-    """
-    script_service = conn.getScriptService()
-    script = find_script_by_name(
-        script_service.getScripts(), constants.QUEUE_LOAD_SCRIPT)
-    if script is None:
-        logger.warning(
-            f"Slurm queue load is enabled but {constants.QUEUE_LOAD_SCRIPT} "
-            "is not installed")
-        return queue_load_unavailable(
-            "The Slurm queue load script is not installed.")
-    logger.info(f"Running {constants.QUEUE_LOAD_SCRIPT} for the queue load")
-    process = script_service.runScript(int(unwrap(script.id)), {}, None)
-    try:
-        deadline = time.monotonic() + QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS
-        while process.poll() is None:
-            if time.monotonic() > deadline:
-                logger.warning(
-                    f"{constants.QUEUE_LOAD_SCRIPT} did not finish within "
-                    f"{QUEUE_LOAD_SCRIPT_TIMEOUT_SECONDS} s")
-                return queue_load_unavailable(
-                    "The Slurm queue did not answer in time.")
-            time.sleep(QUEUE_LOAD_POLL_SECONDS)
-        results = process.getResults(0)
-    finally:
-        process.close(False)
-    return parse_queue_load_output(unwrap(results.get(
-        constants.queue_load.OUTPUT)))
-
-
-def parse_queue_load_output(output: str) -> dict:
-    """Turn the script's JSON output into the response body.
-
-    Args:
-        output (str): The script's ``queue_load.OUTPUT``, or None.
-
-    Returns:
-        dict: The CPU and GPU load, or why it could not be read.
-    """
-    try:
-        loads = json.loads(output)
-        resources = (constants.queue_load.CPU, constants.queue_load.GPU)
-        if not all(isinstance(loads.get(name), (dict, type(None)))
-                   for name in resources):
-            raise ValueError("unexpected queue load shape")
-    except (TypeError, ValueError, AttributeError) as exc:
-        logger.warning(f"Unreadable queue load output {output!r}: {exc}")
-        return queue_load_unavailable("The Slurm queue could not be read.")
-    return {
-        "enabled": True,
-        "available": True,
-        "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        **{name: loads.get(name) for name in resources},
-    }
-
-
-def refresh_queue_load(conn) -> dict:
-    """Read the queue load once for all waiting requests of this process.
-
-    Args:
-        conn (omero.gateway.BlitzGateway): The requesting user's connection.
-
-    Returns:
-        dict: The fresh load; while another request reads it, the last known
-            load, or a "checking" answer before the first one.
-    """
-    if not _queue_load_cache.add(
-            QUEUE_LOAD_LOCK_KEY, True, QUEUE_LOAD_LOCK_SECONDS):
-        logger.debug("Queue load is being read by another request")
-        return _queue_load_cache.get(QUEUE_LOAD_STALE_KEY) or {
-            **queue_load_unavailable("Checking the Slurm queue."),
-            "checking": True,
-        }
-    try:
-        queue_load = run_queue_load_script(conn)
-    except Exception:
-        logger.exception("Could not read the Slurm queue load")
-        queue_load = queue_load_unavailable(
-            "The Slurm queue could not be read.")
-    finally:
-        _queue_load_cache.delete(QUEUE_LOAD_LOCK_KEY)
-    # Failures are cached too, so a missing script or broken cluster is not
-    # retried on every request.
-    _queue_load_cache.set(
-        QUEUE_LOAD_CACHE_KEY, queue_load, QUEUE_LOAD_CACHE_SECONDS)
-    if queue_load["available"]:
-        _queue_load_cache.set(QUEUE_LOAD_STALE_KEY, queue_load, None)
-    return queue_load
-
-
-@login_required()
-@require_http_methods(["GET"])
-def get_slurm_queue_load(request, conn=None, **kwargs):
-    """GET /api/analyzer/slurm/queue/ → how busy the CPU and GPU queues are.
-
-    Off unless ``[UI] show_slurm_queue_load`` is true. The load is the same
-    for every user and cached per OMERO.web process for
-    QUEUE_LOAD_CACHE_SECONDS.
-    """
-    if not slurm_queue_load_enabled():
-        logger.debug("Slurm queue load is disabled in [UI]")
-        return JsonResponse({"enabled": False})
-    queue_load = _queue_load_cache.get(QUEUE_LOAD_CACHE_KEY)
-    if queue_load is not None:
-        logger.debug("Serving the cached Slurm queue load")
-        return JsonResponse(queue_load)
-    logger.debug("No cached Slurm queue load; reading it")
-    return JsonResponse(refresh_queue_load(conn))
 
 
 @login_required()

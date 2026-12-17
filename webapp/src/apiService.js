@@ -148,8 +148,10 @@ export const fetchSlurmStatus = async () => {
   return apiRequest(urls.api_slurm_status, "GET");
 };
 
-export const fetchSlurmQueueLoad = (signal) =>
-  apiRequest(getDjangoConstants().urls.api_slurm_queue_load, "GET", null, { signal });
+// Asks the BIOMERO worker to check the cluster now; resolves to
+// { requested: boolean }.
+export const requestSlurmStatusRefresh = () =>
+  apiRequest(getDjangoConstants().urls.api_slurm_status_refresh, "POST");
 
 /**
  * Fetch OMERO file annotations (attachments) accessible to the current user.

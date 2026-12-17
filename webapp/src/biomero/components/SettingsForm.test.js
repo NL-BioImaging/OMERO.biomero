@@ -263,15 +263,31 @@ test('the helper image and tool version are not settings', async () => {
   expect(screen.queryByLabelText('Shallower tool version')).not.toBeInTheDocument();
 });
 
-test('the Slurm queue load is off when missing and saves true when switched on', async () => {
+test('cluster status checks are off when missing and save an interval and history', async () => {
   renderShallower(false);
-  const toggle = await screen.findByLabelText('Show users how busy the CPU and GPU queues are');
-  expect(toggle).not.toBeChecked();
-  fireEvent.click(toggle);
-  fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+  const interval = await screen.findByLabelText('Check interval (seconds)');
+  expect(interval).toHaveValue('');
+  expect(interval).toHaveAttribute('placeholder', 'Off');
+  fireEvent.change(interval, { target: { value: '60' } });
+  fireEvent.change(screen.getByLabelText('History (days)'), { target: { value: '7' } });
+  fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }));
   await waitFor(() => expect(useAppContext().saveConfigData).toHaveBeenCalledWith(
-    expect.objectContaining({ UI: expect.objectContaining({ show_slurm_queue_load: 'true' }) }),
-    expect.anything()));
+    expect.objectContaining({ SLURM: expect.objectContaining({
+      cluster_status_interval: '60', cluster_status_retention_days: '7' }) }),
+    expect.any(Array)));
+  expect(screen.getByText('BIOMERO_CLUSTER_STATUS_INTERVAL')).toBeInTheDocument();
+  expect(screen.getByText('BIOMERO_CLUSTER_STATUS_RETENTION_DAYS')).toBeInTheDocument();
+  expect(screen.queryByText(/Show users how busy/)).not.toBeInTheDocument();
+});
+
+test.each([
+  ['Check interval (seconds)', '1m', /Check interval must be a whole number/],
+  ['History (days)', '-1', /History must be a whole number/],
+])('invalid %s value %s prevents saving', async (label, value, message) => {
+  renderShallower(false);
+  fireEvent.change(await screen.findByLabelText(label), { target: { value } });
+  expect(screen.getByRole('button', { name: /Save Settings/i })).toBeDisabled();
+  expect(screen.getByText(message)).toBeInTheDocument();
 });
 
 test('honours saved remote opt-out', async () => {

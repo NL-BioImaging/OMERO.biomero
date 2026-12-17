@@ -69,9 +69,9 @@ urlpatterns = [
         name="analyzer_slurm_status",
     ),
     path(
-        "api/analyzer/slurm/queue/",
-        analyzer_views.get_slurm_queue_load,  # GET: CPU/GPU queue load
-        name="analyzer_slurm_queue_load",
+        "api/analyzer/slurm/status/refresh/",
+        analyzer_views.request_slurm_status_refresh,  # POST: check now
+        name="analyzer_slurm_status_refresh",
     ),
     path(
         "api/analyzer/attachments/",

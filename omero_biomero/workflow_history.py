@@ -29,9 +29,8 @@ class HistoryConfigurationError(ValueError):
     """An actionable, non-sensitive limitation of a recorded run."""
 
 
-@contextmanager
-def history_tracker():
-    # No SSH connection, analytics runner, projection rebuild or table creation.
+def tracking_database_url():
+    """Return the tracking database URL; raise RuntimeError when unset."""
     configs = SlurmClient.load_config()
     # NL-BIOMERO web already receives the shared tracking database under the
     # importer setting. Prefer an explicitly configured workflow database.
@@ -40,6 +39,13 @@ def history_tracker():
            or os.environ.get('INGEST_TRACKING_DB_URL'))
     if not url:
         raise RuntimeError('Workflow tracking is not configured')
+    return url
+
+
+@contextmanager
+def history_tracker():
+    # No SSH connection, analytics runner, projection rebuild or table creation.
+    url = tracking_database_url()
     tracker = WorkflowTracker(env={
             'PERSISTENCE_MODULE': 'eventsourcing_sqlalchemy',
             'SQLALCHEMY_URL': url,

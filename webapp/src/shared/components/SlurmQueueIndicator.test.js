@@ -3,63 +3,61 @@
 // LICENSE file in the repository root.
 
 import React from "react";
-import { act, render, screen } from "@testing-library/react";
-import SlurmQueueIndicator, { describeQueueLoad } from "./SlurmQueueIndicator";
-import { fetchSlurmQueueLoad } from "../../apiService";
-
-jest.mock("../../apiService", () => ({ fetchSlurmQueueLoad: jest.fn() }));
+import { render, screen } from "@testing-library/react";
+import SlurmQueueIndicator, { describeGresLoad, describeQueueLoad } from "./SlurmQueueIndicator";
 
 const partition = overrides => ({
   partition: "normal", available: true, nodes_idle: 2, nodes_total: 3,
   cpus_idle: 14, cpus_total: 24, pending_jobs: 0, ...overrides,
 });
-const renderWith = async response => {
-  fetchSlurmQueueLoad.mockResolvedValue(response);
-  const view = render(<SlurmQueueIndicator />);
-  await act(async () => { await Promise.resolve(); });
-  return view;
-};
+const gres = overrides => ({ gres: "gpu:a100", free: 3, total: 8, requested: true, ...overrides });
 
-beforeEach(() => { fetchSlurmQueueLoad.mockReset(); });
-
-test("shows free CPUs, free GPU nodes and waiting jobs", async () => {
-  await renderWith({
-    enabled: true, available: true, checked_at: "2026-12-15T10:00:00",
+test("shows free CPUs, and free GPU nodes without GPU counts", () => {
+  render(<SlurmQueueIndicator queueLoad={{
     cpu: partition(),
     gpu: partition({ partition: "gpu", nodes_idle: 0, nodes_total: 1, pending_jobs: 14 }),
-  });
+    gres: [],
+  }} />);
   expect(screen.getByText("CPU 14/24 CPUs free")).toBeInTheDocument();
   expect(screen.getByText("GPU 0/1 nodes free · 14 waiting")).toBeInTheDocument();
 });
 
-test("shows only the CPU queue when no GPU partition is configured", async () => {
-  await renderWith({ enabled: true, available: true, cpu: partition(), gpu: null });
+test("shows free GPUs per requested type with the GPU partition's waiting jobs", () => {
+  render(<SlurmQueueIndicator queueLoad={{
+    cpu: partition(),
+    gpu: partition({ partition: "gpu", pending_jobs: 12 }),
+    gres: [gres(), gres({ gres: "gpu:t4", free: 2, total: 2, requested: false })],
+  }} />);
+  expect(screen.getByText("GPU 3/8 a100 free · 12 waiting")).toBeInTheDocument();
+  expect(screen.queryByText(/t4/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/nodes free/)).not.toBeInTheDocument();
+});
+
+test("shows every GPU type when the configuration requests none in particular", () => {
+  render(<SlurmQueueIndicator queueLoad={{
+    cpu: partition(), gpu: null,
+    gres: [gres({ requested: false }), gres({ gres: "gpu", free: 1, total: 4, requested: false })],
+  }} />);
+  expect(screen.getByText("GPU 3/8 a100 free")).toBeInTheDocument();
+  expect(screen.getByText("GPU 1/4 free")).toBeInTheDocument();
+});
+
+test("shows only the CPU queue when there is no GPU partition or GPU", () => {
+  render(<SlurmQueueIndicator queueLoad={{ cpu: partition(), gpu: null, gres: [] }} />);
   expect(screen.getByText("CPU 14/24 CPUs free")).toBeInTheDocument();
   expect(screen.queryByText(/^GPU/)).not.toBeInTheDocument();
 });
 
-test("renders nothing when the administrator has not enabled it", async () => {
-  const { container } = await renderWith({ enabled: false });
+test("renders nothing without a stored queue load", () => {
+  const { container } = render(<SlurmQueueIndicator queueLoad={null} />);
   expect(container).toBeEmptyDOMElement();
-});
-
-test("renders nothing while another request reads the queue", async () => {
-  const { container } = await renderWith({
-    enabled: true, available: false, checking: true, reason: "Checking the Slurm queue.",
-  });
-  expect(container).toBeEmptyDOMElement();
-});
-
-test("says the load is unknown when the queue cannot be read", async () => {
-  await renderWith({ enabled: true, available: false, reason: "The Slurm queue load script is not installed." });
-  expect(screen.getByText("Queue load unknown")).toBeInTheDocument();
 });
 
 describe("describeQueueLoad", () => {
   test("an idle partition is green and says what is free", () => {
     expect(describeQueueLoad("CPU", partition(), "cpus")).toEqual({
       text: "CPU 14/24 CPUs free",
-      details: "Partition normal: 2 of 3 nodes and 14 of 24 CPUs idle; 0 jobs of all users waiting. Partly used nodes count as busy.",
+      details: "Partition normal: 2 of 3 nodes and 14 of 24 CPUs idle; 0 jobs waiting for resources or priority. Partly used nodes count as busy.",
       intent: "success",
     });
   });
@@ -76,5 +74,23 @@ describe("describeQueueLoad", () => {
     const summary = describeQueueLoad("GPU", partition({ available: false }), "nodes");
     expect(summary.text).toBe("GPU unavailable");
     expect(summary.intent).toBe("danger");
+  });
+});
+
+describe("describeGresLoad", () => {
+  test("free GPUs without waiting jobs are green", () => {
+    expect(describeGresLoad(gres(), partition({ partition: "gpu" }))).toEqual({
+      text: "GPU 3/8 a100 free",
+      details: "3 of 8 gpu:a100 free on nodes that accept jobs in partition gpu; 0 jobs waiting for resources or priority.",
+      intent: "success",
+    });
+  });
+
+  test("no free GPU makes it busy", () => {
+    expect(describeGresLoad(gres({ free: 0 }), partition()).intent).toBe("warning");
+  });
+
+  test("a GPU partition that is not up is unavailable", () => {
+    expect(describeGresLoad(gres(), partition({ available: false })).intent).toBe("danger");
   });
 });

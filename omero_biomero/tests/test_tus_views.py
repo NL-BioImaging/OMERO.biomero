@@ -1020,7 +1020,7 @@ class TusUploadIdentityTests(TusViewsTestCase):
     def test_metadata_username_is_ignored(self):
         self._write_uploader_config(upload_to_group_folder=True)
         self._write_group_mappings({"17": {"folder": "grpA"}})
-        for username in ("bob", "../../escaped"):
+        for username in ("bob", "../../outside"):
             with self.subTest(username=username):
                 resource_id = self._create_upload(
                     filename=f"{len(username)}.tif",
@@ -1037,21 +1037,21 @@ class TusUploadIdentityTests(TusViewsTestCase):
                     )
                 )
         self.assertFalse(os.path.exists(os.path.join(self.tmp_base_dir, "grpA", "uploads", "bob")))
-        self.assertFalse(os.path.exists(os.path.join(self.tmp_base_dir, "escaped")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp_base_dir, "outside")))
 
     def test_filename_cannot_leave_the_upload_folder(self):
-        for filename in ("../../evil.tif", "..\\..\\evil.tif", "/tmp/evil.tif"):
+        for filename in ("../../outside.tif", "..\\..\\outside.tif", "/tmp/outside.tif"):
             with self.subTest(filename=filename):
                 resource_id = self._create_upload(filename=filename, size=4)
                 response = self._finish(resource_id)
                 self.assertEqual(response.status_code, 204)
-                self.assertTrue(response.get("Upload-Filename").startswith("evil"))
+                self.assertTrue(response.get("Upload-Filename").startswith("outside"))
         self.assertEqual(
             self._files_under(self.tmp_dest_dir),
             {
-                os.path.join("user_123", "evil.tif"),
-                os.path.join("user_123", "evil_1.tif"),
-                os.path.join("user_123", "evil_2.tif"),
+                os.path.join("user_123", "outside.tif"),
+                os.path.join("user_123", "outside_1.tif"),
+                os.path.join("user_123", "outside_2.tif"),
             },
         )
 

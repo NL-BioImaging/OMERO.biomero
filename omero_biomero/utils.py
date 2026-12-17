@@ -185,7 +185,7 @@ def is_within(path, root, link_targets=None, import_roots=None):
     """Return whether ``path`` lies inside ``root`` (or is ``root`` itself).
 
     The normalised path must lie inside ``root``, so ``..`` segments cannot
-    escape it. After resolving symbolic links it must lie inside ``root`` or
+    leave it. After resolving symbolic links it must lie inside ``root`` or
     inside one of ``link_targets`` (resolved folders; default: the
     ALLOWED_IMPORT_ROOTS setting). A link target is therefore only reachable
     through a link inside ``root``, never by naming it directly. Pass an
@@ -221,7 +221,7 @@ def resolve_under(
 
     Args:
         base: Directory the relative path is interpreted against.
-        relative_path: Untrusted path relative to ``base``.
+        relative_path: Client-supplied path relative to ``base``.
         root: Directory the result must stay inside; defaults to ``base``.
         link_targets: Passed to :func:`is_within`; empty for a strict check.
         import_roots: Passed to :func:`is_within`.
@@ -453,7 +453,7 @@ def get_uploaded_file_candidates(
                 import_roots=(base_dir or BASE_DIR, uploader_destination_dir),
             )
         except ValueError:
-            # e.g. a symbolic link planted in the folder that points outside
+            # e.g. a symbolic link created in the folder that points outside
             continue
         if path not in candidates:
             candidates.append(path)

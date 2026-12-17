@@ -1558,7 +1558,7 @@ class ImportPathContainmentTests(ContainmentFixture):
     """Client-supplied paths stay inside the user's group folder."""
 
     # resolve_under
-    def test_resolve_under_rejects_escapes(self):
+    def test_resolve_under_rejects_paths_leaving_root(self):
         from omero_biomero.utils import resolve_under
 
         self.assertEqual(
@@ -1576,7 +1576,7 @@ class ImportPathContainmentTests(ContainmentFixture):
         result = self._folder("grpA")
         self.assertEqual([c["id"] for c in result["contents"]], [os.path.join("grpA", "a.tif")])
 
-    def test_folder_listing_rejects_traversal_and_absolute_paths(self):
+    def test_folder_listing_rejects_parent_segments_and_absolute_paths(self):
         relative_outside = os.path.relpath(self.outside, self.base)
         for item_id in (relative_outside, self.outside, "grpA/../" + relative_outside):
             with self.subTest(item_id=item_id):
@@ -1943,16 +1943,16 @@ class LinkedStorageTests(ContainmentFixture):
         os.makedirs(os.path.join(tus_dest, "user_5"))
         _link_folder(
             os.path.join(self.storage, "proj"),
-            os.path.join(tus_dest, "user_5", "planted.tif"),
+            os.path.join(tus_dest, "user_5", "linked_in.tif"),
             self,
         )
         candidates = self.utils.get_uploaded_file_candidates(
-            "planted.tif", 5, base_dir=self.base,
+            "linked_in.tif", 5, base_dir=self.base,
             config_file_path=os.path.join(self.base, "missing-config.json"),
             group_mappings_file_path=self.mappings_path,
             uploader_destination_dir=tus_dest,
         )
-        self.assertEqual(candidates, [os.path.join(tus_dest, "planted.tif")])
+        self.assertEqual(candidates, [os.path.join(tus_dest, "linked_in.tif")])
 
     def test_upload_into_linked_group_folder_falls_back_and_imports(self):
         # Setup (a): uploads are never written into the link target; they go

@@ -168,9 +168,8 @@ def _session_upload_owner(request, requested_group_id=None, conn=None, **kwargs)
     return owner
 
 
-# CSRF: every state-changing TUS request needs a preflight from another
-# origin (custom Upload-Length/Upload-Offset headers or PATCH/DELETE), and
-# no Access-Control-Allow-Origin is sent, so other origins cannot use it.
+# The upload endpoints rely on Django's CSRF and session checks; cross-origin
+# access is not enabled in the default web configuration.
 @method_decorator(csrf_exempt, name="dispatch")
 class TusUploadView(View):
     """

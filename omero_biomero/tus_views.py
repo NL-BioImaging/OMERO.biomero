@@ -535,7 +535,10 @@ class TusUploadView(View):
                 group_mappings_file_path=GROUP_MAPPINGS_FILE_PATH,
             )
             if group_folder_path and is_within(
-                user_dest_dir, group_folder_path, link_targets=()
+                user_dest_dir,
+                group_folder_path,
+                link_targets=(),
+                import_roots=(BASE_DIR, UPLOADER_DESTINATION_DIR),
             ):
                 boundary = group_folder_path
 

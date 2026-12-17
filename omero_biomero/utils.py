@@ -155,6 +155,12 @@ def parse_allowed_import_roots(value, mount_paths=()):
                 "Ignoring ALLOWED_IMPORT_ROOTS entry %r: %s", entry, reason
             )
             continue
+        if any(_contains(mount, resolved) for mount in mounts):
+            logger.warning(
+                "ALLOWED_IMPORT_ROOTS entry %r lies inside the import mount: "
+                "links in any group folder may reach it",
+                entry,
+            )
         if resolved not in roots:
             roots.append(resolved)
     return roots
@@ -162,7 +168,11 @@ def parse_allowed_import_roots(value, mount_paths=()):
 
 def _contains(root, path):
     root = os.path.normcase(root)
-    return os.path.commonpath([root, os.path.normcase(path)]) == root
+    try:
+        return os.path.commonpath([root, os.path.normcase(path)]) == root
+    except ValueError:
+        # Different drives on Windows, or a mix of absolute and relative.
+        return False
 
 
 # Folders that links inside an import folder may point to.
@@ -171,7 +181,7 @@ ALLOWED_LINK_TARGETS = parse_allowed_import_roots(
 )
 
 
-def is_within(path, root, link_targets=None):
+def is_within(path, root, link_targets=None, import_roots=None):
     """Return whether ``path`` lies inside ``root`` (or is ``root`` itself).
 
     The normalised path must lie inside ``root``, so ``..`` segments cannot
@@ -180,6 +190,10 @@ def is_within(path, root, link_targets=None):
     ALLOWED_IMPORT_ROOTS setting). A link target is therefore only reachable
     through a link inside ``root``, never by naming it directly. Pass an
     empty ``link_targets`` for a strict check, as upload destinations use.
+
+    With ``import_roots`` (the folders the importer accepts), the resolved
+    path must also lie inside one of them or one of ``link_targets``, so
+    what the web accepts the importer accepts too.
     """
     if link_targets is None:
         link_targets = ALLOWED_LINK_TARGETS
@@ -187,14 +201,22 @@ def is_within(path, root, link_targets=None):
         if not _contains(os.path.abspath(root), os.path.abspath(path)):
             return False
         real_path = os.path.realpath(path)
-        return _contains(os.path.realpath(root), real_path) or any(
-            _contains(target, real_path) for target in link_targets
-        )
+        if any(_contains(target, real_path) for target in link_targets):
+            return True
+        if import_roots is not None and not any(
+            _contains(os.path.realpath(allowed), real_path)
+            for allowed in import_roots
+            if allowed
+        ):
+            return False
+        return _contains(os.path.realpath(root), real_path)
     except (TypeError, ValueError, OSError):
         return False
 
 
-def resolve_under(base, relative_path, root=None, link_targets=None):
+def resolve_under(
+    base, relative_path, root=None, link_targets=None, import_roots=None
+):
     """Join a client-supplied relative path onto ``base`` and contain it.
 
     Args:
@@ -202,6 +224,7 @@ def resolve_under(base, relative_path, root=None, link_targets=None):
         relative_path: Untrusted path relative to ``base``.
         root: Directory the result must stay inside; defaults to ``base``.
         link_targets: Passed to :func:`is_within`; empty for a strict check.
+        import_roots: Passed to :func:`is_within`.
 
     Returns:
         The normalised absolute path. Symbolic links are not resolved in the
@@ -224,7 +247,10 @@ def resolve_under(base, relative_path, root=None, link_targets=None):
 
     candidate = os.path.abspath(os.path.join(base, relative_path))
     if not is_within(
-        candidate, root if root is not None else base, link_targets=link_targets
+        candidate,
+        root if root is not None else base,
+        link_targets=link_targets,
+        import_roots=import_roots,
     ):
         raise ValueError("Path is outside the allowed folder")
     return candidate
@@ -368,12 +394,15 @@ def get_upload_storage_dir(
     # where uploads are written.
     try:
         return resolve_under(
-            group_folder_path, os.path.join("uploads", username), link_targets=()
+            group_folder_path,
+            os.path.join("uploads", username),
+            link_targets=(),
+            import_roots=(base_dir, uploader_destination_dir),
         )
     except ValueError:
         logger.warning(
             "Refusing the group upload folder for user %r (unusable username, "
-            "or a link leading out of the group folder); using default "
+            "or a link leading out of the import folders); using default "
             "uploader destination",
             username,
         )
@@ -417,7 +446,12 @@ def get_uploaded_file_candidates(
         uploader_destination_dir,
     ):
         try:
-            path = resolve_under(directory, filename, link_targets=())
+            path = resolve_under(
+                directory,
+                filename,
+                link_targets=(),
+                import_roots=(base_dir or BASE_DIR, uploader_destination_dir),
+            )
         except ValueError:
             # e.g. a symbolic link planted in the folder that points outside
             continue

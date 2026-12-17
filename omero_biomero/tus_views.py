@@ -13,6 +13,7 @@ from django.http import HttpResponse, JsonResponse
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
+from omeroweb.webclient.decorators import login_required
 
 from .settings import (
     BASE_DIR,
@@ -21,8 +22,6 @@ from .settings import (
     UPLOADER_CHUNKS_DIR,
     UPLOADER_DESTINATION_DIR,
 )
-from omeroweb.webclient.decorators import login_required
-
 from .utils import (
     get_group_folder_path,
     get_upload_storage_dir,
@@ -409,7 +408,7 @@ class TusUploadView(View):
                     bytes_written += len(piece)
         except Exception as e:
             logger.error(f"Error writing chunk for {resource_id}: {e}")
-            return HttpResponse(f"Error writing chunk: {e}", status=500)
+            return HttpResponse("Error writing chunk", status=500)
 
         new_offset = meta["offset"] + bytes_written
         meta["offset"] = new_offset
@@ -423,10 +422,14 @@ class TusUploadView(View):
                 final_filename = self._finalize_upload(resource_id, meta)
             except PermissionError as e:
                 logger.error(f"Permission denied finalizing upload {resource_id}: {e}")
-                return HttpResponse(f"Permission denied: {e}", status=403)
+                return HttpResponse(
+                    "Permission denied writing the uploaded file; "
+                    "see the server log",
+                    status=403,
+                )
             except OSError as e:
                 logger.error(f"Error finalizing upload {resource_id}: {e}")
-                return HttpResponse(f"Error finalizing upload: {e}", status=500)
+                return HttpResponse("Error finalizing upload", status=500)
             except ValueError as e:
                 logger.warning(f"Refused destination for upload {resource_id}: {e}")
                 return HttpResponse("Error finalizing upload", status=500)

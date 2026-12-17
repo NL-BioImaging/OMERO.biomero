@@ -1098,6 +1098,19 @@ class TusUploadIdentityTests(TusViewsTestCase):
         self.assertEqual(response.status_code, 403)
         self.assertNotIn(self.tmp_dest_dir, response.content.decode())
 
+    def test_chunk_write_errors_do_not_reveal_paths(self):
+        resource_id = self._create_upload(size=4)
+        meta = self.mod.load_metadata(resource_id)
+        # A chunk path that cannot be opened for appending (a directory).
+        meta["chunk_path"] = self.tmp_dest_dir
+        self.mod.save_metadata(resource_id, meta)
+
+        response = self._finish(resource_id)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.content.decode(), "Error writing chunk")
+        self.assertNotIn(self.tmp_dest_dir, response.content.decode())
+
     def test_permission_walk_stops_at_boundary(self):
         outside = tempfile.mkdtemp(prefix="tus_test_outside_")
         self.addCleanup(shutil.rmtree, outside, True)

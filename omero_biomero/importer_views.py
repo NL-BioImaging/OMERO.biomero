@@ -917,50 +917,15 @@ def import_uploaded_file(request, conn=None, **kwargs):
         if file_path is None:
             return JsonResponse({"error": f"File not found: {filename}"}, status=404)
 
-        # Verify user has write access to the target dataset
-        if dataset_type == "Dataset":
-            dataset = conn.getObject("Dataset", dataset_id)
-            if dataset is None:
-                return JsonResponse(
-                    {"error": f"Dataset {dataset_id} not found or not accessible"},
-                    status=404,
-                )
-            # Check if user can link (add images) to this dataset
-            if not dataset.canLink():
-                return JsonResponse(
-                    {
-                        "error": f"You do not have permission to import to dataset {dataset_id}"
-                    },
-                    status=403,
-                )
-        elif dataset_type == "Project":
-            project = conn.getObject("Project", dataset_id)
-            if project is None:
-                return JsonResponse(
-                    {"error": f"Project {dataset_id} not found or not accessible"},
-                    status=404,
-                )
-            # Check if user can link (add datasets) to this project
-            if not project.canLink():
-                return JsonResponse(
-                    {
-                        "error": f"You do not have permission to import to project {dataset_id}"
-                    },
-                    status=403,
-                )
-
-        target = dataset if dataset_type == "Dataset" else (
-            project if dataset_type == "Project" else None
-        )
-        if (
-            target is not None
-            and resolved_group_id is not None
-            and target.getDetails().getGroup().getId() != resolved_group_id
-        ):
+        if resolved_group_id is None:
             return JsonResponse(
-                {"error": f"{dataset_type} {dataset_id} is not in the selected group"},
-                status=403,
+                {"error": "Could not determine the import group"}, status=403
             )
+        destination_error = _check_import_destinations(
+            conn, [[dataset_type, dataset_id]], resolved_group_id
+        )
+        if destination_error is not None:
+            return destination_error
 
         # Log the import attempt
         logger.info(

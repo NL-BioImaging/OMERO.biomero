@@ -800,10 +800,25 @@ class WorkflowResourcesTests(TestCase):
         self.assertEqual(response.status_code, 500)
         self.assertNotIn(b"secret", response.content)
 
+    def _only(self, kwargs):
+        # No SSH: the view must ask for a config-only client.
+        self.assertEqual(kwargs, {"config_only": True})
+        return kwargs
+
+    def test_url_matches_the_path_the_frontend_calls(self):
+        from django.urls import resolve
+        from omero_biomero import admin_views
+
+        match = resolve("/api/admin/workflow-resources/")
+
+        self.assertEqual(match.func, admin_views.workflow_resources)
+        constants = (Path(__file__).parents[2] / "webapp/src/constants.js"
+                     ).read_text()
+        self.assertIn('"/omero_biomero/api/admin/workflow-resources/"',
+                      constants)
+
     def test_config_only_client_resolves_the_saved_settings(self):
         from biomero import SlurmClient
-        if not hasattr(SlurmClient, "get_workflow_resources"):
-            self.skipTest("biomero without get_workflow_resources()")
         tmp = Path(tempfile.mkdtemp(prefix="wf_res_test_"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         ini = tmp / "slurm-config.ini"
@@ -819,7 +834,8 @@ class WorkflowResourcesTests(TestCase):
         original = SlurmClient.from_config
         with patch.dict(os.environ, {"SQLALCHEMY_URL": "sqlite:///:memory:"}), \
                 patch.object(SlurmClient, "from_config",
-                             lambda **kw: original(configfile=str(ini), **kw)), \
+                             lambda **kw: original(
+                                 configfile=str(ini), **self._only(kw))), \
                 patch.object(SlurmClient, "generic_descriptor_from_github",
                              lambda self, name: {"container-image": {
                                  "image": "user/image"}}):

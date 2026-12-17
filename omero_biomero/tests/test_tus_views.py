@@ -1188,3 +1188,21 @@ class TusUploadIdentityTests(TusViewsTestCase):
             self.mod._mkdir_traversable(
                 os.path.join(outside, "x"), boundary=self.tmp_base_dir
             )
+
+    def test_linked_upload_folder_keeps_boundary(self):
+        if not hasattr(os, "symlink"):
+            self.skipTest("symlinks not supported")
+        storage = tempfile.mkdtemp(prefix="tus_test_storage_")
+        holder = tempfile.mkdtemp(prefix="tus_test_holder_")
+        self.addCleanup(shutil.rmtree, storage, True)
+        self.addCleanup(shutil.rmtree, holder, True)
+        link = os.path.join(holder, "uploads")
+        try:
+            os.symlink(storage, link)
+        except (OSError, NotImplementedError):
+            self.skipTest("cannot create symlinks here")
+
+        boundary = self.mod._parent_of_real(link)
+        self.mod._mkdir_traversable(link, boundary=boundary)
+
+        self.assertTrue(os.path.isdir(storage))

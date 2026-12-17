@@ -101,6 +101,29 @@ def original_pixel_comparison_default(workflow_name):
         return False
 
 
+def workflow_compute_options(slurm_client: SlurmClient, workflow_name: str) -> dict:
+    """Resolve the administrator's CPU/GPU policy for a workflow's run form.
+
+    BIOMERO core reads the same values at submission: ``<name>_use_gpu`` in
+    ``[WORKFLOWS]`` is the default when a run does not choose, and only with
+    ``inject_gpu_flag`` does a run's ``use_gpu`` input change the Slurm
+    resources.
+
+    Args:
+        slurm_client: A client built from the BIOMERO configuration.
+        workflow_name: The configured workflow name.
+
+    Returns:
+        dict: ``gpuDefault`` (the workflow's GPU default) and ``gpuPerRun``
+            (whether a run's choice changes the Slurm resources).
+    """
+    return {
+        "gpuDefault": bool(slurm_client.slurm_model_use_gpu.get(
+            workflow_name.lower(), False)),
+        "gpuPerRun": bool(slurm_client.inject_gpu_flag),
+    }
+
+
 def get_roi_script_capability(script_service, scripts=None):
     """Ask OMERO whether the optional Labels2Rois script is installed."""
     scripts = scripts if scripts is not None else script_service.getScripts()
@@ -561,11 +584,23 @@ def run_workflow_script(request, conn=None, **kwargs):
 @login_required()
 @require_http_methods(["GET"])
 def list_workflows(request, conn=None, **kwargs):
-    """GET /api/analyzer/workflows/ → {"workflows": [name, ...]}"""
+    """GET /api/analyzer/workflows/ → workflow names and their CPU/GPU policy.
+
+    Returns ``{"workflows": [name, ...], "computeOptions": {name: {...}}}``
+    (see ``workflow_compute_options``). The policy is read here, not with
+    the cached descriptors, so a saved admin setting shows at the next page
+    load, and regular users get it without the admin-only config endpoint.
+    """
     try:
         with SlurmClient.from_config(config_only=True) as sc:
             workflows = list(sc.slurm_model_images.keys())
-        return JsonResponse({"workflows": workflows})
+            compute_options = {
+                name: workflow_compute_options(sc, name) for name in workflows
+            }
+        return JsonResponse({
+            "workflows": workflows,
+            "computeOptions": compute_options,
+        })
     except Exception as e:
         logger.error(f"Error listing workflows: {str(e)}")
         return JsonResponse({"error": str(e)}, status=500)

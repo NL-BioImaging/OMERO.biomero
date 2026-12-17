@@ -91,10 +91,20 @@ def get_allowed_import_root(conn, group_id=None, group_name=None):
     )
 
 
+def _import_roots(*extra):
+    """Return the folders the importer accepts files from."""
+    return (*extra, BASE_DIR, UPLOADER_DESTINATION_DIR)
+
+
 def _resolve_import_path(base_dir, relative_path, allowed_root, username):
     """Resolve a selected path, raising PathNotAllowed outside allowed_root."""
     try:
-        return resolve_under(base_dir, relative_path, root=allowed_root)
+        return resolve_under(
+            base_dir,
+            relative_path,
+            root=allowed_root,
+            import_roots=_import_roots(base_dir),
+        )
     except (TypeError, ValueError) as error:
         logger.warning(
             "Refused import path %r for user %s: %s", relative_path, username, error
@@ -116,7 +126,9 @@ def _list_offered_entries(folder, allowed_root, username):
         for entry in entries:
             is_junction = getattr(entry, "is_junction", None)
             is_link = entry.is_symlink() or bool(is_junction and is_junction())
-            if is_link and not is_within(entry.path, allowed_root):
+            if is_link and not is_within(
+                entry.path, allowed_root, import_roots=_import_roots()
+            ):
                 hidden += 1
                 continue
             names.append(entry.name)
@@ -143,7 +155,10 @@ def _offered_children(children, allowed_root, username):
             for key in ("file_path", "lof_file_path")
             if isinstance(child, dict) and child.get(key)
         ]
-        if all(is_within(path, allowed_root) for path in paths):
+        if all(
+            is_within(path, allowed_root, import_roots=_import_roots())
+            for path in paths
+        ):
             offered.append(child)
     if len(offered) != len(children):
         logger.debug(

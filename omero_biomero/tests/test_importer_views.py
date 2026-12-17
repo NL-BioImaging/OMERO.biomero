@@ -1523,7 +1523,6 @@ class ContainmentFixture(TestCase):
         return self.mod.import_selected(request, conn=self.conn)
 
 
-
 class ImportPathContainmentTests(ContainmentFixture):
     """Client-supplied paths stay inside the user's group folder."""
 
@@ -1823,12 +1822,12 @@ class LinkedStorageTests(ContainmentFixture):
         return self._import([path], group=group).status_code
 
     # Setup (a): the group folder itself is a link.
-    def test_a_member_imports_from_linked_group_folder_without_setting(self):
-        self.assertEqual(self.listed("grpL", self.GROUP_UNMAPPED), ["l.tif"])
-        self.assertEqual(self.imported("grpL/l.tif", "U"), 200)
-        self.assertEqual(
-            self.created[0]["Files"], [os.path.join(self.base, "grpL", "l.tif")]
-        )
+    def test_a_member_is_refused_linked_group_folder_without_setting(self):
+        # The importer would refuse a target outside its folders, so the web
+        # refuses it as well, for members as for admins.
+        self.assertEqual(self.listed("grpL", self.GROUP_UNMAPPED), 403)
+        self.assertEqual(self.imported("grpL/l.tif", "U"), 403)
+        self.assertEqual(self.created, [])
 
     def test_a_member_imports_from_linked_group_folder_with_setting(self):
         self.allow_storage(True)
@@ -1892,6 +1891,97 @@ class LinkedStorageTests(ContainmentFixture):
                     self.assertEqual(self.imported(path, "A"), 403)
                     self.assertEqual(self.listed(os.path.dirname(path), self.GROUP_A), 403)
         self.assertEqual(self.created, [])
+
+    def test_link_to_folder_that_is_not_listed_is_refused(self):
+        other = os.path.realpath(tempfile.mkdtemp(prefix="test_contain_other_"))
+        self.addCleanup(shutil.rmtree, other, True)
+        patcher = patch.object(self.utils, "ALLOWED_LINK_TARGETS", [other])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for admin in (False, True):
+            self.conn.isAdmin.return_value = admin
+            with self.subTest(admin=admin):
+                self.assertEqual(self.listed("grpA", self.GROUP_A), ["a.tif"])
+                self.assertEqual(self.listed("grpA/proj", self.GROUP_A), 403)
+                self.assertEqual(self.imported("grpA/proj/p.tif", "A"), 403)
+        self.assertEqual(self.created, [])
+
+    def test_uploaded_file_candidates_skip_links_to_listed_folders(self):
+        self.allow_storage(True)
+        tus_dest = os.path.join(self.base, "tus")
+        os.makedirs(os.path.join(tus_dest, "user_5"))
+        _link_folder(
+            os.path.join(self.storage, "proj"),
+            os.path.join(tus_dest, "user_5", "planted.tif"),
+            self,
+        )
+        candidates = self.utils.get_uploaded_file_candidates(
+            "planted.tif", 5, base_dir=self.base,
+            config_file_path=os.path.join(self.base, "missing-config.json"),
+            group_mappings_file_path=self.mappings_path,
+            uploader_destination_dir=tus_dest,
+        )
+        self.assertEqual(candidates, [os.path.join(tus_dest, "planted.tif")])
+
+    def test_upload_into_linked_group_folder_falls_back_and_imports(self):
+        # Setup (a): uploads are never written into the link target; they go
+        # to the default upload folder, from which the member can import.
+        config = self.mod.CONFIG_FILE_PATH
+        with open(config, "w", encoding="utf-8") as fh:
+            json.dump({"UPLOADER": {"upload_to_group_folder": True}}, fh)
+        tus_dest = os.path.join(self.base, "tus")
+        self.mod.UPLOADER_DESTINATION_DIR = tus_dest
+        for enabled in (False, True):
+            self.allow_storage(enabled)
+            with self.subTest(enabled=enabled):
+                self.assertEqual(
+                    self.utils.get_upload_storage_dir(
+                        5, username="alice", group_id=self.GROUP_UNMAPPED,
+                        base_dir=self.base, config_file_path=config,
+                        group_mappings_file_path=self.mappings_path,
+                        uploader_destination_dir=tus_dest,
+                    ),
+                    os.path.join(tus_dest, "user_5"),
+                )
+                self.created.clear()
+                self._destination_group(self.conn, self.GROUP_UNMAPPED)
+                os.makedirs(os.path.join(tus_dest, "user_5"), exist_ok=True)
+                open(os.path.join(tus_dest, "user_5", "new.tif"), "w").close()
+                self.conn.getUser.return_value.getId.return_value = 5
+                request = self.factory.post(
+                    "/api/importer/import_uploaded_file/",
+                    data=json.dumps(
+                        {"filename": "new.tif", "datasetId": 1,
+                         "groupId": self.GROUP_UNMAPPED}
+                    ),
+                    content_type="application/json",
+                )
+                response = self.mod.import_uploaded_file(request, conn=self.conn)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    self.created[0]["Files"],
+                    [os.path.join(tus_dest, "user_5", "new.tif")],
+                )
+
+    def test_upload_permission_boundary_never_follows_links(self):
+        from omero_biomero import tus_views
+
+        self.allow_storage(True)
+        group_folder = os.path.join(self.base, "grpA")
+        with self.assertRaises(ValueError):
+            tus_views._mkdir_traversable(
+                os.path.join(group_folder, "proj", "uploads", "alice"),
+                boundary=group_folder,
+            )
+        self.assertFalse(os.path.exists(os.path.join(self.storage, "proj", "uploads")))
+        self.assertFalse(
+            self.utils.is_within(
+                os.path.join(group_folder, "proj", "uploads"),
+                group_folder,
+                link_targets=(),
+                import_roots=(self.base,),
+            )
+        )
 
     def test_listing_checks_only_links(self):
         # Plain entries are inside the listed folder already; only links can
@@ -1995,6 +2085,31 @@ class AllowedImportRootsParsingTests(TestCase):
             )
         self.assertEqual(result, [os.path.realpath(good)])
         self.assertEqual(len(logs.records), 2)
+
+    def test_containment_across_drives_is_false(self):
+        # commonpath raises ValueError for paths on different Windows drives.
+        from omero_biomero.utils import _contains
+
+        self.assertFalse(_contains(os.path.abspath(os.sep), "relative"))
+
+    def test_filesystem_root_is_ignored_with_a_warning(self):
+        from omero_biomero.utils import parse_allowed_import_roots
+
+        with self.assertLogs("omero_biomero.utils", level="WARNING") as logs:
+            result = parse_allowed_import_roots(os.path.abspath(os.sep))
+        self.assertEqual(result, [])
+        self.assertEqual(len(logs.records), 1)
+
+    def test_entry_inside_the_mount_is_accepted_with_a_warning(self):
+        from omero_biomero.utils import parse_allowed_import_roots
+
+        mount = os.path.realpath(tempfile.mkdtemp(prefix="test_contain_mnt_"))
+        self.addCleanup(shutil.rmtree, mount, True)
+        inside = os.path.join(mount, "shared")
+        with self.assertLogs("omero_biomero.utils", level="WARNING") as logs:
+            result = parse_allowed_import_roots(inside, mount_paths=(mount,))
+        self.assertEqual(result, [inside])
+        self.assertEqual(len(logs.records), 1)
 
     def test_mount_root_and_folders_containing_it_are_ignored(self):
         from omero_biomero.utils import parse_allowed_import_roots

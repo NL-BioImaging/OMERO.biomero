@@ -546,8 +546,9 @@ class TusUploadView(View):
 
         chunk_path = meta["chunk_path"]
         user_id = meta.get("user_id", "unknown")
-        # Uploads created before validation have no username/group_id and
-        # fall back to the default per-user destination.
+        # Uploads created before validation have no username/group_id: they use
+        # the default per-user destination while uploads to group folders are
+        # off, and are refused (and discarded) when they are on.
         group_id = meta.get("group_id")
         username = meta.get("username")
         try:

@@ -1300,51 +1300,20 @@ class ImportUploadedFileTests(TestCase):
         self.assertEqual(resp.status_code, 403)
         self.assertIn("permission", resp.content.decode())
 
-    def test_project_not_found(self):
-        """Should return 404 if project doesn't exist."""
+    def test_project_destination_is_refused(self):
+        """Orders cannot target a Project, so it is refused up front."""
         user_id = 42
         filename = "test.tif"
         self._create_test_file(filename, user_id=user_id)
-
         conn = self._fake_conn(["grp1"], user_id=user_id)
-        conn.getObject.return_value = None  # Project not found
 
         resp = self._call_import(
-            {
-                "filename": filename,
-                "datasetId": 999,
-                "datasetType": "Project",
-            },
+            {"filename": filename, "datasetId": 123, "datasetType": "Project"},
             conn,
         )
 
-        self.assertEqual(resp.status_code, 404)
-        self.assertIn("not found", resp.content.decode())
-
-    def test_project_no_write_permission(self):
-        """Should reject if user cannot link to project."""
-        user_id = 42
-        filename = "test.tif"
-        self._create_test_file(filename, user_id=user_id)
-
-        conn = self._fake_conn(["grp1"], user_id=user_id)
-
-        # Mock project without link permission
-        project = MagicMock()
-        project.canLink.return_value = False
-        conn.getObject.return_value = project
-
-        resp = self._call_import(
-            {
-                "filename": filename,
-                "datasetId": 123,
-                "datasetType": "Project",
-            },
-            conn,
-        )
-
-        self.assertEqual(resp.status_code, 403)
-        self.assertIn("permission", resp.content.decode())
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(self._process_files_calls, [])
 
     # Success path tests
     def test_successful_import_to_dataset(self):
@@ -1679,6 +1648,49 @@ class ImportPathContainmentTests(TestCase):
             content_type="application/json",
         )
         response = self.mod.import_uploaded_file(request, conn=self.conn)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.created, [])
+
+    def _import_upload(self, payload):
+        tus_dest = os.path.join(self.base, "tus")
+        os.makedirs(os.path.join(tus_dest, "user_5"), exist_ok=True)
+        open(os.path.join(tus_dest, "user_5", "new.tif"), "w").close()
+        self.mod.UPLOADER_DESTINATION_DIR = tus_dest
+        self.conn.getUser.return_value.getId.return_value = 5
+        request = self.factory.post(
+            "/api/importer/import_uploaded_file/",
+            data=json.dumps({"filename": "new.tif", **payload}),
+            content_type="application/json",
+        )
+        return self.mod.import_uploaded_file(request, conn=self.conn)
+
+    def test_uploaded_file_to_screen_in_other_group_is_refused(self):
+        self._destination_group(self.conn, self.GROUP_ROOT)
+        response = self._import_upload(
+            {"datasetId": 4, "datasetType": "Screen", "groupId": self.GROUP_A}
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.created, [])
+
+    def test_uploaded_file_to_screen_without_link_permission_is_refused(self):
+        self.conn.getObject.return_value.canLink.return_value = False
+        response = self._import_upload(
+            {"datasetId": 4, "datasetType": "screens", "groupId": self.GROUP_A}
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.created, [])
+
+    def test_uploaded_file_to_screen_in_selected_group_is_queued(self):
+        response = self._import_upload(
+            {"datasetId": 4, "datasetType": "Screen", "groupId": self.GROUP_A}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.created[0]["DestinationType"], "Screen")
+        self.conn.getObject.assert_called_with("Screen", 4)
+
+    def test_uploaded_file_without_resolvable_group_is_refused(self):
+        self.conn.getGroupFromContext.return_value = None
+        response = self._import_upload({"datasetId": 1})
         self.assertEqual(response.status_code, 403)
         self.assertEqual(self.created, [])
 

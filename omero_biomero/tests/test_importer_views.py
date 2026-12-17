@@ -729,6 +729,37 @@ class ImporterViewsTests(TestCase):
             },
         )
 
+    def _get_group_mappings_as(self, conn, mappings):
+        config_path, mappings_path = self._set_group_mapping_paths()
+        with open(mappings_path, "w", encoding="utf-8") as fh:
+            json.dump(mappings, fh)
+        with patch(
+            "omero_biomero.utils.CONFIG_FILE_PATH", config_path
+        ), patch(
+            "omero_biomero.utils.GROUP_MAPPINGS_FILE_PATH", mappings_path
+        ):
+            response = _raw(self.mod.group_mappings)(
+                self.factory.get("/importer/group_mappings"), conn=conn
+            )
+        return json.loads(response.content)["mappings"]
+
+    def test_group_mappings_get_member_sees_only_own_group(self):
+        conn = self._fake_conn(["grp1", "grp2"], admin=False)  # group ids 1, 2
+        mappings = {"1": {"folder": "own"}, "3": {"folder": "other"}}
+        self.assertEqual(
+            self._get_group_mappings_as(conn, mappings), {"1": {"folder": "own"}}
+        )
+
+    def test_group_mappings_get_non_member_sees_nothing_of_that_group(self):
+        conn = self._fake_conn(["grp1"], admin=False)  # group id 1
+        mappings = {"3": {"folder": "other"}}
+        self.assertEqual(self._get_group_mappings_as(conn, mappings), {})
+
+    def test_group_mappings_get_admin_sees_all(self):
+        conn = self._fake_conn(["grp1"], admin=True)
+        mappings = {"1": {"folder": "own"}, "3": {"folder": "other"}}
+        self.assertEqual(self._get_group_mappings_as(conn, mappings), mappings)
+
     def test_group_mappings_supports_legacy_only_and_creates_directories(self):
         config_path = os.path.join(self.tmp, "legacy", "biomero-config.json")
         mappings_path = os.path.join(self.tmp, "primary", "group-mappings.json")

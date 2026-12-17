@@ -79,32 +79,34 @@ const WorkflowResources = () => {
         <p className="mt-2">No workflows are configured.</p>
       )}
       {data && data.workflows.length > 0 && (
-        <HTMLTable compact striped className="mt-2 w-full">
-          <thead>
-            <tr>
-              <th>Workflow</th>
-              <th>CPU run</th>
-              <th>GPU run</th>
-              <th>Notes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.workflows.map((workflow) => (
-              <tr key={workflow.name}>
-                <td>{workflow.name}</td>
-                <td><Resource resources={workflow.cpu} /></td>
-                <td><Resource resources={workflow.gpu} /></td>
-                <td>
-                  {workflowResourceNotes(workflow, data.injectGpuFlag).map((note) => (
-                    <Tag key={note.text} intent={note.intent} minimal className="mr-1">
-                      {note.text}
-                    </Tag>
-                  ))}
-                </td>
+        <div className="overflow-x-auto">
+          <HTMLTable compact striped className="mt-2 w-full">
+            <thead>
+              <tr>
+                <th>Workflow</th>
+                <th>CPU run</th>
+                <th>GPU run</th>
+                <th>Notes</th>
               </tr>
-            ))}
-          </tbody>
-        </HTMLTable>
+            </thead>
+            <tbody>
+              {data.workflows.map((workflow) => (
+                <tr key={workflow.name}>
+                  <td>{workflow.name}</td>
+                  <td><Resource resources={workflow.cpu} /></td>
+                  <td><Resource resources={workflow.gpu} /></td>
+                  <td>
+                    {workflowResourceNotes(workflow, data.injectGpuFlag).map((note) => (
+                      <Tag key={note.text} intent={note.intent} minimal multiline className="mb-1 mr-1">
+                        {note.text}
+                      </Tag>
+                    ))}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </HTMLTable>
+        </div>
       )}
     </div>
   );

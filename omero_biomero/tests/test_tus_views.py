@@ -240,14 +240,17 @@ class TusAuthenticationTests(TusViewsTestCase):
     """Tests for authentication requirements."""
 
     def test_options_no_auth_required(self):
-        """OPTIONS should work without authentication (CORS preflight)."""
+        """OPTIONS should work without authentication and advertises the TUS capabilities."""
         request = self._make_request("OPTIONS", authenticated=False)
         view = self.mod.TusUploadView.as_view()
         response = view(request)
 
         self.assertEqual(response.status_code, 204)
         self.assertEqual(response.get("Tus-Resumable"), "1.0.0")
-        self.assertIn("POST", response.get("Access-Control-Allow-Methods", ""))
+        self.assertEqual(response.get("Tus-Version"), "1.0.0")
+        self.assertNotIn("Access-Control-Allow-Origin", response)
+        self.assertNotIn("Access-Control-Allow-Methods", response)
+        self.assertNotIn("Access-Control-Allow-Headers", response)
 
     def test_post_requires_auth(self):
         """POST should require authentication."""

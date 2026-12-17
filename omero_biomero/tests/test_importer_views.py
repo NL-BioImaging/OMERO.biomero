@@ -1425,8 +1425,8 @@ class ImportUploadedFileTests(TestCase):
         self.assertIn("user_2", self._process_files_calls[1]["items"][0])
 
 
-class ImportPathContainmentTests(TestCase):
-    """Client-supplied paths stay inside the user's group folder."""
+class ContainmentFixture(TestCase):
+    """Import mount with group folders, a member connection and request helpers."""
 
     GROUP_A = 1
     GROUP_ROOT = 2
@@ -1521,6 +1521,11 @@ class ImportPathContainmentTests(TestCase):
             content_type="application/json",
         )
         return self.mod.import_selected(request, conn=self.conn)
+
+
+
+class ImportPathContainmentTests(ContainmentFixture):
+    """Client-supplied paths stay inside the user's group folder."""
 
     # resolve_under
     def test_resolve_under_rejects_escapes(self):
@@ -1737,3 +1742,292 @@ class ImportPathContainmentTests(TestCase):
                 response = self.mod.import_uploaded_file(request, conn=self.conn)
                 self.assertEqual(response.status_code, 400)
         self.assertEqual(self.created, [])
+
+
+def _link_folder(target, link, test):
+    """Link ``link`` to the folder ``target``, or skip when links are unavailable.
+
+    Windows without the symlink privilege falls back to a directory junction,
+    which path resolution follows in the same way.
+    """
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return
+    except (OSError, NotImplementedError):
+        pass
+    if os.name == "nt":
+        try:
+            import _winapi
+
+            _winapi.CreateJunction(target, link)
+            return
+        except (ImportError, OSError):
+            pass
+    test.skipTest("symbolic links unavailable")
+
+
+class LinkedStorageTests(ContainmentFixture):
+    """Storage joined into the import mount with links (ALLOWED_IMPORT_ROOTS).
+
+    Setup (a): a group folder that is itself a link to other storage.
+    Setup (b): a link inside a group folder that points at other storage.
+    """
+
+    def setUp(self):
+        super().setUp()
+        from omero_biomero import utils
+
+        self.utils = utils
+        self.storage = os.path.realpath(tempfile.mkdtemp(prefix="test_contain_nfs_"))
+        self.addCleanup(shutil.rmtree, self.storage, True)
+        os.makedirs(os.path.join(self.storage, "grpL"))
+        os.makedirs(os.path.join(self.storage, "proj"))
+        open(os.path.join(self.storage, "grpL", "l.tif"), "w").close()
+        open(os.path.join(self.storage, "proj", "p.tif"), "w").close()
+        # (a) group folder "grpL" is a link to other storage.
+        _link_folder(
+            os.path.join(self.storage, "grpL"), os.path.join(self.base, "grpL"), self
+        )
+        # (b) a link inside group folder "grpA" points at other storage.
+        _link_folder(
+            os.path.join(self.storage, "proj"),
+            os.path.join(self.base, "grpA", "proj"),
+            self,
+        )
+        with open(self.mappings_path, "r", encoding="utf-8") as fh:
+            mappings = json.load(fh)
+        mappings[str(self.GROUP_UNMAPPED)] = {"folder": "grpL", "groupName": "U"}
+        with open(self.mappings_path, "w", encoding="utf-8") as fh:
+            json.dump(mappings, fh)
+        self.allow_storage(False)
+
+    def allow_storage(self, enabled):
+        patcher = patch.object(
+            self.utils, "ALLOWED_LINK_TARGETS", [self.storage] if enabled else []
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def as_admin(self):
+        self.conn.isAdmin.return_value = True
+
+    def listed(self, item_id, group):
+        result = self._folder(item_id, group=group)
+        if not isinstance(result, dict):
+            return result.status_code
+        return sorted(c["name"] for c in result["contents"])
+
+    def imported(self, path, group):
+        self._destination_group(self.conn, {"A": self.GROUP_A, "U": self.GROUP_UNMAPPED}[group])
+        self.created.clear()
+        return self._import([path], group=group).status_code
+
+    # Setup (a): the group folder itself is a link.
+    def test_a_member_imports_from_linked_group_folder_without_setting(self):
+        self.assertEqual(self.listed("grpL", self.GROUP_UNMAPPED), ["l.tif"])
+        self.assertEqual(self.imported("grpL/l.tif", "U"), 200)
+        self.assertEqual(
+            self.created[0]["Files"], [os.path.join(self.base, "grpL", "l.tif")]
+        )
+
+    def test_a_member_imports_from_linked_group_folder_with_setting(self):
+        self.allow_storage(True)
+        self.assertEqual(self.listed("grpL", self.GROUP_UNMAPPED), ["l.tif"])
+        self.assertEqual(self.imported("grpL/l.tif", "U"), 200)
+
+    def test_a_admin_is_refused_linked_group_folder_without_setting(self):
+        self.as_admin()
+        self.assertNotIn("grpL", self.listed(None, self.GROUP_A))
+        self.assertEqual(self.listed("grpL", self.GROUP_A), 403)
+        self.assertEqual(self.imported("grpL/l.tif", "U"), 403)
+        self.assertEqual(self.created, [])
+
+    def test_a_admin_imports_from_linked_group_folder_with_setting(self):
+        self.allow_storage(True)
+        self.as_admin()
+        self.assertIn("grpL", self.listed(None, self.GROUP_A))
+        self.assertEqual(self.listed("grpL", self.GROUP_A), ["l.tif"])
+        self.assertEqual(self.imported("grpL/l.tif", "U"), 200)
+        self.assertEqual(
+            self.created[0]["Files"], [os.path.join(self.base, "grpL", "l.tif")]
+        )
+
+    # Setup (b): a link inside a group folder points at other storage.
+    def test_b_member_is_refused_link_out_of_group_folder_without_setting(self):
+        self.assertEqual(self.listed("grpA", self.GROUP_A), ["a.tif"])
+        self.assertEqual(self.listed("grpA/proj", self.GROUP_A), 403)
+        self.assertEqual(self.imported("grpA/proj/p.tif", "A"), 403)
+        self.assertEqual(self.created, [])
+
+    def test_b_member_imports_through_link_with_setting(self):
+        self.allow_storage(True)
+        self.assertEqual(self.listed("grpA", self.GROUP_A), ["a.tif", "proj"])
+        self.assertEqual(self.listed("grpA/proj", self.GROUP_A), ["p.tif"])
+        self.assertEqual(self.imported("grpA/proj/p.tif", "A"), 200)
+        self.assertEqual(
+            self.created[0]["Files"],
+            [os.path.join(self.base, "grpA", "proj", "p.tif")],
+        )
+
+    def test_b_admin_is_refused_link_out_of_mount_without_setting(self):
+        self.as_admin()
+        self.assertEqual(self.listed("grpA", self.GROUP_A), ["a.tif"])
+        self.assertEqual(self.imported("grpA/proj/p.tif", "A"), 403)
+
+    def test_b_admin_imports_through_link_with_setting(self):
+        self.allow_storage(True)
+        self.as_admin()
+        self.assertEqual(self.listed("grpA", self.GROUP_A), ["a.tif", "proj"])
+        self.assertEqual(self.imported("grpA/proj/p.tif", "A"), 200)
+
+    # The setting never makes a listed folder reachable by naming it.
+    def test_listed_folder_cannot_be_named_directly(self):
+        self.allow_storage(True)
+        relative = os.path.join(os.path.relpath(self.storage, self.base), "proj", "p.tif")
+        absolute = os.path.join(self.storage, "proj", "p.tif")
+        for admin in (False, True):
+            self.conn.isAdmin.return_value = admin
+            for path in (relative, absolute, "grpA/../" + relative):
+                with self.subTest(admin=admin, path=path):
+                    self.assertEqual(self.imported(path, "A"), 403)
+                    self.assertEqual(self.listed(os.path.dirname(path), self.GROUP_A), 403)
+        self.assertEqual(self.created, [])
+
+    def test_listing_checks_only_links(self):
+        # Plain entries are inside the listed folder already; only links can
+        # lead elsewhere, so a large folder costs one check per link.
+        for index in range(300):
+            open(os.path.join(self.base, "grpA", f"img{index:03d}.tif"), "w").close()
+        calls = []
+        real_is_within = self.mod.is_within
+        self.mod.is_within = lambda *a, **k: calls.append(a) or real_is_within(*a, **k)
+        self.addCleanup(setattr, self.mod, "is_within", real_is_within)
+        names = self.listed("grpA", self.GROUP_A)
+        self.assertEqual(len(names), 301)
+        self.assertNotIn("proj", names)
+        self.assertEqual([os.path.basename(a[0]) for a in calls], ["proj"])
+
+    def test_container_items_outside_allowed_folders_are_hidden(self):
+        open(os.path.join(self.base, "grpA", "p.xlef"), "w").close()
+        children = [
+            {"name": "inside", "type": "Image", "uuid": "1",
+             "file_path": os.path.join(self.base, "grpA", "i.xlif")},
+            {"name": "via-link", "type": "Image", "uuid": "2",
+             "file_path": os.path.join(self.base, "grpA", "proj", "v.xlif")},
+            {"name": "named", "type": "Image", "uuid": "3",
+             "file_path": os.path.join(self.storage, "proj", "n.xlif")},
+            {"name": "lof-out", "type": "Image", "uuid": "4",
+             "file_path": os.path.join(self.base, "grpA", "o.xlif"),
+             "lof_file_path": os.path.join(self.base, "secret.lof")},
+            {"name": "no-path", "type": "Image", "uuid": "5"},
+        ]
+        self.mod.EXTENSION_TO_FILE_BROWSER = {
+            ".xlef": lambda *a, **k: json.dumps({"children": list(children)})
+        }
+        self.assertEqual(
+            self.listed("grpA/p.xlef", self.GROUP_A), ["inside", "no-path"]
+        )
+        self.allow_storage(True)
+        self.assertEqual(
+            self.listed("grpA/p.xlef", self.GROUP_A), ["inside", "no-path", "via-link"]
+        )
+
+    def test_upload_folder_never_widens_to_listed_folders(self):
+        # A linked uploads folder falls back to the default upload folder,
+        # with or without the setting: uploads are never written through it.
+        _link_folder(
+            os.path.join(self.storage, "proj"),
+            os.path.join(self.base, "grpA", "uploads"),
+            self,
+        )
+        config = os.path.join(self.base, "upload-config.json")
+        with open(config, "w", encoding="utf-8") as fh:
+            json.dump({"UPLOADER": {"upload_to_group_folder": True}}, fh)
+        tus_dest = os.path.join(self.base, "tus")
+        for enabled in (False, True):
+            self.allow_storage(enabled)
+            with self.subTest(enabled=enabled):
+                self.assertEqual(
+                    self.utils.get_upload_storage_dir(
+                        5, username="alice", group_id=self.GROUP_A,
+                        base_dir=self.base, config_file_path=config,
+                        group_mappings_file_path=self.mappings_path,
+                        uploader_destination_dir=tus_dest,
+                    ),
+                    os.path.join(tus_dest, "user_5"),
+                )
+
+    def test_member_cannot_reach_other_group_through_listed_folder(self):
+        # grpL's storage is listed, but a member of A only sees it through
+        # links inside grpA, not through grpL.
+        self.allow_storage(True)
+        self.assertEqual(self.listed("grpL", self.GROUP_A), 403)
+        self.assertEqual(self.imported("grpL/l.tif", "A"), 403)
+
+
+class AllowedImportRootsParsingTests(TestCase):
+    def test_entries_are_split_on_path_separator(self):
+        from omero_biomero.utils import parse_allowed_import_roots
+
+        first = os.path.abspath(os.path.join(os.sep, "mnt", "nfs1"))
+        second = os.path.abspath(os.path.join(os.sep, "mnt", "nfs2"))
+        self.assertEqual(
+            parse_allowed_import_roots(f" {first} {os.pathsep}{second}{os.pathsep}"),
+            [first, second],
+        )
+
+    def test_unset_or_empty_gives_no_entries_without_warnings(self):
+        from omero_biomero.utils import parse_allowed_import_roots
+
+        for value in (None, "", "   "):
+            with self.subTest(value=value), self.assertNoLogs(
+                "omero_biomero.utils", level="WARNING"
+            ):
+                self.assertEqual(parse_allowed_import_roots(value), [])
+
+    def test_relative_entries_are_ignored_with_a_warning(self):
+        from omero_biomero.utils import parse_allowed_import_roots
+
+        good = os.path.abspath(os.path.join(os.sep, "mnt", "nfs1"))
+        with self.assertLogs("omero_biomero.utils", level="WARNING") as logs:
+            result = parse_allowed_import_roots(
+                os.pathsep.join(["relative/dir", "", good, "."])
+            )
+        self.assertEqual(result, [os.path.realpath(good)])
+        self.assertEqual(len(logs.records), 2)
+
+    def test_mount_root_and_folders_containing_it_are_ignored(self):
+        from omero_biomero.utils import parse_allowed_import_roots
+
+        mount = os.path.realpath(tempfile.mkdtemp(prefix="test_contain_mnt_"))
+        self.addCleanup(shutil.rmtree, mount, True)
+        inside_mount = os.path.join(mount, "grpA")
+        storage = os.path.realpath(tempfile.mkdtemp(prefix="test_contain_sto_"))
+        self.addCleanup(shutil.rmtree, storage, True)
+        value = os.pathsep.join(
+            [os.path.abspath(os.sep), mount, os.path.dirname(mount), storage]
+        )
+        with self.assertLogs("omero_biomero.utils", level="WARNING") as logs:
+            result = parse_allowed_import_roots(value, mount_paths=(inside_mount,))
+        self.assertEqual(result, [storage])
+        self.assertEqual(len(logs.records), 3)
+
+    def test_relative_entry_does_not_allow_a_link(self):
+        from omero_biomero.utils import is_within, parse_allowed_import_roots
+
+        base = os.path.realpath(tempfile.mkdtemp(prefix="test_contain_rel_"))
+        self.addCleanup(shutil.rmtree, base, True)
+        os.makedirs(os.path.join(base, "root"))
+        os.makedirs(os.path.join(base, "storage"))
+        _link_folder(
+            os.path.join(base, "storage"), os.path.join(base, "root", "link"), self
+        )
+        cwd = os.getcwd()
+        os.chdir(base)
+        self.addCleanup(os.chdir, cwd)
+        with self.assertLogs("omero_biomero.utils", level="WARNING"):
+            targets = parse_allowed_import_roots("storage")
+        self.assertFalse(
+            is_within(os.path.join(base, "root", "link"), os.path.join(base, "root"),
+                      link_targets=targets)
+        )

@@ -3,6 +3,7 @@ import os
 import logging
 
 from .settings import (
+    ALLOWED_IMPORT_ROOTS,
     BASE_DIR,
     CONFIG_FILE_PATH,
     GROUP_MAPPINGS_FILE_PATH,
@@ -116,31 +117,91 @@ def build_extra_params(template_extra, uuid_value):
     return realized or None
 
 
-def is_within(path, root):
+def parse_allowed_import_roots(value, mount_paths=()):
+    """Parse the ALLOWED_IMPORT_ROOTS setting into resolved folder paths.
+
+    Entries are separated by ``os.pathsep`` (``:`` on Linux, ``;`` on
+    Windows). Commas are not separators: they are legal in folder names, and
+    splitting on them could allow a broader folder than the one meant.
+    Empty entries are dropped. Relative entries, the filesystem root and
+    entries that are or contain one of ``mount_paths`` are ignored with a
+    warning, so a mistake never allows more than intended.
+
+    Returns:
+        list[str]: The accepted folders, with symbolic links resolved.
+    """
+    if not value:
+        return []
+    mounts = []
+    for mount in mount_paths:
+        if mount:
+            mounts.append(os.path.realpath(mount))
+    roots = []
+    for entry in str(value).split(os.pathsep):
+        entry = entry.strip()
+        if not entry:
+            continue
+        reason = None
+        if not os.path.isabs(entry):
+            reason = "not an absolute path"
+        else:
+            resolved = os.path.realpath(entry)
+            if os.path.dirname(resolved) == resolved:
+                reason = "the filesystem root"
+            elif any(_contains(resolved, mount) for mount in mounts):
+                reason = "the import mount or a folder containing it"
+        if reason:
+            logger.warning(
+                "Ignoring ALLOWED_IMPORT_ROOTS entry %r: %s", entry, reason
+            )
+            continue
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
+def _contains(root, path):
+    root = os.path.normcase(root)
+    return os.path.commonpath([root, os.path.normcase(path)]) == root
+
+
+# Folders that links inside an import folder may point to.
+ALLOWED_LINK_TARGETS = parse_allowed_import_roots(
+    ALLOWED_IMPORT_ROOTS, mount_paths=(BASE_DIR,)
+)
+
+
+def is_within(path, root, link_targets=None):
     """Return whether ``path`` lies inside ``root`` (or is ``root`` itself).
 
-    The check holds both for the normalised paths and after resolving
-    symbolic links, so neither ``..`` segments nor a link pointing out of
-    ``root`` can escape it.
+    The normalised path must lie inside ``root``, so ``..`` segments cannot
+    escape it. After resolving symbolic links it must lie inside ``root`` or
+    inside one of ``link_targets`` (resolved folders; default: the
+    ALLOWED_IMPORT_ROOTS setting). A link target is therefore only reachable
+    through a link inside ``root``, never by naming it directly. Pass an
+    empty ``link_targets`` for a strict check, as upload destinations use.
     """
+    if link_targets is None:
+        link_targets = ALLOWED_LINK_TARGETS
     try:
-        for resolve in (os.path.abspath, os.path.realpath):
-            resolved_root = os.path.normcase(resolve(root))
-            resolved_path = os.path.normcase(resolve(path))
-            if os.path.commonpath([resolved_root, resolved_path]) != resolved_root:
-                return False
+        if not _contains(os.path.abspath(root), os.path.abspath(path)):
+            return False
+        real_path = os.path.realpath(path)
+        return _contains(os.path.realpath(root), real_path) or any(
+            _contains(target, real_path) for target in link_targets
+        )
     except (TypeError, ValueError, OSError):
         return False
-    return True
 
 
-def resolve_under(base, relative_path, root=None):
+def resolve_under(base, relative_path, root=None, link_targets=None):
     """Join a client-supplied relative path onto ``base`` and contain it.
 
     Args:
         base: Directory the relative path is interpreted against.
         relative_path: Untrusted path relative to ``base``.
         root: Directory the result must stay inside; defaults to ``base``.
+        link_targets: Passed to :func:`is_within`; empty for a strict check.
 
     Returns:
         The normalised absolute path. Symbolic links are not resolved in the
@@ -162,7 +223,9 @@ def resolve_under(base, relative_path, root=None):
         raise ValueError("Path must be relative")
 
     candidate = os.path.abspath(os.path.join(base, relative_path))
-    if not is_within(candidate, root if root is not None else base):
+    if not is_within(
+        candidate, root if root is not None else base, link_targets=link_targets
+    ):
         raise ValueError("Path is outside the allowed folder")
     return candidate
 
@@ -301,11 +364,17 @@ def get_upload_storage_dir(
         )
         return default_dir
 
+    # Upload destinations stay strict: ALLOWED_IMPORT_ROOTS never widens
+    # where uploads are written.
     try:
-        return resolve_under(group_folder_path, os.path.join("uploads", username))
+        return resolve_under(
+            group_folder_path, os.path.join("uploads", username), link_targets=()
+        )
     except ValueError:
         logger.warning(
-            "Refusing upload folder for an unusable username %r; using default uploader destination",
+            "Refusing the group upload folder for user %r (unusable username, "
+            "or a link leading out of the group folder); using default "
+            "uploader destination",
             username,
         )
         return default_dir
@@ -348,7 +417,7 @@ def get_uploaded_file_candidates(
         uploader_destination_dir,
     ):
         try:
-            path = resolve_under(directory, filename)
+            path = resolve_under(directory, filename, link_targets=())
         except ValueError:
             # e.g. a symbolic link planted in the folder that points outside
             continue

@@ -174,6 +174,9 @@ shallowing or a second canonical copy.
 
 Configure workflow and storage options through the
 [NL-BIOMERO administrator guide](https://nl-bioimaging.github.io/NL-BIOMERO/latest/sysadmin/omero-biomero-admin.html).
+Storage joined into the import mount with symbolic links needs the
+`ALLOWED_IMPORT_ROOTS` environment variable; see
+[group folder mappings](https://nl-bioimaging.github.io/NL-BIOMERO/latest/sysadmin/omero-biomero-admin.html#group-folder-mappings).
 
 ### Testing
 

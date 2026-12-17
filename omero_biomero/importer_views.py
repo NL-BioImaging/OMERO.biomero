@@ -102,6 +102,58 @@ def _resolve_import_path(base_dir, relative_path, allowed_root, username):
         raise PathNotAllowed("Selected path is outside the allowed folder") from error
 
 
+def _list_offered_entries(folder, allowed_root, username):
+    """Return the names in ``folder`` that the import browser may show.
+
+    ``folder`` itself is already inside ``allowed_root``, so only links can
+    lead elsewhere; plain entries skip the check to keep large folders cheap.
+    Links the import check would refuse are left out, so the browser never
+    offers what an import refuses.
+    """
+    names = []
+    hidden = 0
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            is_junction = getattr(entry, "is_junction", None)
+            is_link = entry.is_symlink() or bool(is_junction and is_junction())
+            if is_link and not is_within(entry.path, allowed_root):
+                hidden += 1
+                continue
+            names.append(entry.name)
+    if hidden:
+        logger.debug(
+            "Hid %d link(s) to folders outside the allowed folders from user %s",
+            hidden,
+            username,
+        )
+    return names
+
+
+def _offered_children(children, allowed_root, username):
+    """Leave out container children whose files lie outside the allowed folders.
+
+    Leica projects reference their image files by relative paths, which may
+    point anywhere; children without file paths (single-file containers)
+    are kept.
+    """
+    offered = []
+    for child in children:
+        paths = [
+            child.get(key)
+            for key in ("file_path", "lof_file_path")
+            if isinstance(child, dict) and child.get(key)
+        ]
+        if all(is_within(path, allowed_root) for path in paths):
+            offered.append(child)
+    if len(offered) != len(children):
+        logger.debug(
+            "Hid %d container item(s) outside the allowed folders from user %s",
+            len(children) - len(offered),
+            username,
+        )
+    return offered
+
+
 def _atomic_write_json(path, data):
     """Write JSON through a same-directory temporary file and atomic replace."""
     directory = os.path.dirname(path) or "."
@@ -321,6 +373,10 @@ def get_folder_contents(request, conn=None, **kwargs):
             metadata = EXTENSION_TO_FILE_BROWSER[ext](target_path)
 
         clicked_item_metadata = json.loads(metadata)
+        if isinstance(clicked_item_metadata.get("children"), list):
+            clicked_item_metadata["children"] = _offered_children(
+                clicked_item_metadata["children"], allowed_root, username
+            )
 
         for item in clicked_item_metadata["children"]:
             item_type = item.get("type", None)
@@ -353,7 +409,7 @@ def get_folder_contents(request, conn=None, **kwargs):
         else:
             return HttpResponseBadRequest("Invalid folder ID or path does not exist.")
     else:  # Folder case
-        items = os.listdir(target_path)
+        items = _list_offered_entries(target_path, allowed_root, username)
         # Simplified generic special handling (see settings.py docs):
         # One (and only one) special pattern match -> show just that file.
         # Conflicts / duplicates -> error. Otherwise show normal listing.

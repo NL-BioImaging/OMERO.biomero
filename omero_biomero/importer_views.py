@@ -668,6 +668,19 @@ def group_mappings(request, conn=None, **kwargs):
     try:
         if request.method == "GET":
             mappings = get_all_group_mappings()
+            if not conn.isAdmin():
+                # Members only see the mappings of their own groups; the
+                # settings UI (admins) edits the full map.
+                member_ids = {str(g.getId()) for g in conn.getGroupsMemberOf()}
+                mappings = {
+                    gid: value
+                    for gid, value in mappings.items()
+                    if str(gid) in member_ids
+                }
+                logger.debug(
+                    "Group mappings limited to %d member group(s) for non-admin",
+                    len(mappings),
+                )
             return JsonResponse({"mappings": mappings})
 
         # POST

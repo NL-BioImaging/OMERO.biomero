@@ -1,4 +1,5 @@
 import React from "react";
+import { Callout } from "@blueprintjs/core";
 import { useAppContext } from "../../AppContext";
 import FileTree from "../../shared/components/FileTree";
 import { fetchFolderData } from "../../apiService";
@@ -16,10 +17,28 @@ const FileBrowser = ({
 }) => {
   const { state, updateState, loadFolderData, toaster } = useAppContext();
 
-  // Add useEffect to fetch data for non-root folders when component mounts
+  // Folder whose load failed; it is not requested again until the folder
+  // changes, so a refused folder cannot cause a request loop.
+  const [failedFolder, setFailedFolder] = React.useState(null);
+  const requestedFolder = React.useRef(null);
+
+  // Fetch data for a non-root folder once when it is shown.
   React.useEffect(() => {
-    if (rootFolder && rootFolder !== "root" && !state.localFileTreeData[rootFolder]) {
-      loadFolderData(rootFolder);
+    if (
+      rootFolder &&
+      rootFolder !== "root" &&
+      !state.localFileTreeData[rootFolder] &&
+      requestedFolder.current !== rootFolder
+    ) {
+      requestedFolder.current = rootFolder;
+      Promise.resolve(loadFolderData(rootFolder)).then((loaded) => {
+        if (loaded === false) {
+          setFailedFolder(rootFolder);
+        } else if (requestedFolder.current === rootFolder) {
+          // Loaded: allow a reload if the tree data is cleared later.
+          requestedFolder.current = null;
+        }
+      });
     }
   }, [rootFolder, state.localFileTreeData, loadFolderData]);
 
@@ -66,6 +85,14 @@ const FileBrowser = ({
     });
     return result;
   };
+
+  if (rootFolder && failedFolder === rootFolder && !state.localFileTreeData[rootFolder]) {
+    return (
+      <Callout intent="warning" icon="disable">
+        This folder is not available for import. Ask your administrator.
+      </Callout>
+    );
+  }
 
   const treeData = getFilteredTreeData();
 

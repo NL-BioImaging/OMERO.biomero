@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, analysis_integration ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, "release/**" ]
 
 jobs:
   test:

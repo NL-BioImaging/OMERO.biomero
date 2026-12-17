@@ -3,6 +3,7 @@ import os
 import logging
 
 from .settings import (
+    ALLOWED_IMPORT_ROOTS,
     BASE_DIR,
     CONFIG_FILE_PATH,
     GROUP_MAPPINGS_FILE_PATH,
@@ -116,6 +117,162 @@ def build_extra_params(template_extra, uuid_value):
     return realized or None
 
 
+def parse_allowed_import_roots(value, mount_paths=()):
+    """Parse the ALLOWED_IMPORT_ROOTS setting into resolved folder paths.
+
+    Entries are separated by ``os.pathsep`` (``:`` on Linux, ``;`` on
+    Windows). Commas are not separators: they are legal in folder names, and
+    splitting on them could allow a broader folder than the one meant.
+    Empty entries are dropped. Relative entries, the filesystem root and
+    entries that are or contain one of ``mount_paths`` are ignored with a
+    warning, so a mistake never allows more than intended.
+
+    Returns:
+        list[str]: The accepted folders, with symbolic links resolved.
+    """
+    if not value:
+        return []
+    mounts = []
+    for mount in mount_paths:
+        if mount:
+            mounts.append(os.path.realpath(mount))
+    roots = []
+    for entry in str(value).split(os.pathsep):
+        entry = entry.strip()
+        if not entry:
+            continue
+        reason = None
+        if not os.path.isabs(entry):
+            reason = "not an absolute path"
+        else:
+            resolved = os.path.realpath(entry)
+            if os.path.dirname(resolved) == resolved:
+                reason = "the filesystem root"
+            elif any(_contains(resolved, mount) for mount in mounts):
+                reason = "the import mount or a folder containing it"
+        if reason:
+            logger.warning(
+                "Ignoring ALLOWED_IMPORT_ROOTS entry %r: %s", entry, reason
+            )
+            continue
+        if any(_contains(mount, resolved) for mount in mounts):
+            logger.warning(
+                "ALLOWED_IMPORT_ROOTS entry %r lies inside the import mount: "
+                "links in any group folder may reach it",
+                entry,
+            )
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
+def _contains(root, path):
+    root = os.path.normcase(root)
+    try:
+        return os.path.commonpath([root, os.path.normcase(path)]) == root
+    except ValueError:
+        # Different drives on Windows, or a mix of absolute and relative.
+        return False
+
+
+# Folders that links inside an import folder may point to.
+ALLOWED_LINK_TARGETS = parse_allowed_import_roots(
+    ALLOWED_IMPORT_ROOTS, mount_paths=(BASE_DIR,)
+)
+
+
+def is_within(path, root, link_targets=None, import_roots=None):
+    """Return whether ``path`` lies inside ``root`` (or is ``root`` itself).
+
+    The normalised path must lie inside ``root``, so ``..`` segments cannot
+    leave it. After resolving symbolic links it must lie inside ``root`` or
+    inside one of ``link_targets`` (resolved folders; default: the
+    ALLOWED_IMPORT_ROOTS setting). A link target is therefore only reachable
+    through a link inside ``root``, never by naming it directly. Pass an
+    empty ``link_targets`` for a strict check, as upload destinations use.
+
+    With ``import_roots`` (the folders the importer accepts), the resolved
+    path must also lie inside one of them or one of ``link_targets``, so
+    what the web accepts the importer accepts too.
+    """
+    if link_targets is None:
+        link_targets = ALLOWED_LINK_TARGETS
+    try:
+        if not _contains(os.path.abspath(root), os.path.abspath(path)):
+            return False
+        real_path = os.path.realpath(path)
+        if any(_contains(target, real_path) for target in link_targets):
+            return True
+        if import_roots is not None and not any(
+            _contains(os.path.realpath(allowed), real_path)
+            for allowed in import_roots
+            if allowed
+        ):
+            return False
+        return _contains(os.path.realpath(root), real_path)
+    except (TypeError, ValueError, OSError):
+        return False
+
+
+def resolve_under(
+    base, relative_path, root=None, link_targets=None, import_roots=None
+):
+    """Join a client-supplied relative path onto ``base`` and contain it.
+
+    Args:
+        base: Directory the relative path is interpreted against.
+        relative_path: Client-supplied path relative to ``base``.
+        root: Directory the result must stay inside; defaults to ``base``.
+        link_targets: Passed to :func:`is_within`; empty for a strict check.
+        import_roots: Passed to :func:`is_within`.
+
+    Returns:
+        The normalised absolute path. Symbolic links are not resolved in the
+        returned value, so stored paths keep their existing form.
+
+    Raises:
+        ValueError: If the path is empty, absolute, contains a NUL byte or
+            leaves ``root``.
+    """
+    if not isinstance(relative_path, str) or not relative_path:
+        raise ValueError("Path must be a non-empty string")
+    if "\x00" in relative_path:
+        raise ValueError("Path contains a NUL byte")
+    if (
+        os.path.isabs(relative_path)
+        or relative_path.startswith(("/", "\\"))
+        or os.path.splitdrive(relative_path)[0]
+    ):
+        raise ValueError("Path must be relative")
+
+    candidate = os.path.abspath(os.path.join(base, relative_path))
+    if not is_within(
+        candidate,
+        root if root is not None else base,
+        link_targets=link_targets,
+        import_roots=import_roots,
+    ):
+        raise ValueError("Path is outside the allowed folder")
+    return candidate
+
+
+def safe_upload_filename(filename):
+    """Return the final name component of an uploaded file name.
+
+    Both ``/`` and ``\\`` count as separators, whatever the server platform,
+    because browsers on any platform may send either.
+
+    Raises:
+        ValueError: If no usable name remains.
+    """
+    if not isinstance(filename, str):
+        raise ValueError("Filename must be a string")
+    name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not name or name in {".", ".."} or "\x00" in name:
+        raise ValueError("Invalid filename")
+    return name
+
+
 def load_json_object(path, default=None):
     """Load a JSON object from disk, returning a default on errors."""
     if default is None:
@@ -170,14 +327,17 @@ def get_all_group_mappings(config_file_path=None, group_mappings_file_path=None)
     return merged
 
 
-def get_group_folder_path(group_id, base_dir=None, group_mappings_file_path=None):
+def get_group_folder_path(
+    group_id, base_dir=None, group_mappings_file_path=None, config_file_path=None
+):
     """Resolve the mapped filesystem folder for a group id."""
     if group_id is None:
         return None
 
     base_dir = base_dir or BASE_DIR
     mappings = get_all_group_mappings(
-        config_file_path=None, group_mappings_file_path=group_mappings_file_path
+        config_file_path=config_file_path,
+        group_mappings_file_path=group_mappings_file_path,
     )
     mapping = mappings.get(str(group_id)) or mappings.get(group_id)
 
@@ -230,7 +390,23 @@ def get_upload_storage_dir(
         )
         return default_dir
 
-    return os.path.join(group_folder_path, "uploads", username)
+    # Upload destinations stay strict: ALLOWED_IMPORT_ROOTS never widens
+    # where uploads are written.
+    try:
+        return resolve_under(
+            group_folder_path,
+            os.path.join("uploads", username),
+            link_targets=(),
+            import_roots=(base_dir, uploader_destination_dir),
+        )
+    except ValueError:
+        logger.warning(
+            "Refusing the group upload folder for user %r (unusable username, "
+            "or a link leading out of the import folders); using default "
+            "uploader destination",
+            username,
+        )
+        return default_dir
 
 
 def get_uploaded_file_candidates(
@@ -244,8 +420,14 @@ def get_uploaded_file_candidates(
     group_mappings_file_path=None,
     uploader_destination_dir=None,
 ):
-    """Return candidate file paths for an uploaded file, newest layout first."""
+    """Return candidate file paths for an uploaded file, newest layout first.
+
+    Raises:
+        ValueError: If ``filename`` is not a plain file name.
+    """
     uploader_destination_dir = uploader_destination_dir or UPLOADER_DESTINATION_DIR
+    if safe_upload_filename(filename) != filename:
+        raise ValueError("Filename must not contain a path")
 
     candidates = []
     primary_dir = get_upload_storage_dir(
@@ -258,11 +440,21 @@ def get_uploaded_file_candidates(
         uploader_destination_dir=uploader_destination_dir,
     )
 
-    for path in (
-        os.path.join(primary_dir, filename),
-        os.path.join(uploader_destination_dir, f"user_{user_id}", filename),
-        os.path.join(uploader_destination_dir, filename),
+    for directory in (
+        primary_dir,
+        os.path.join(uploader_destination_dir, f"user_{user_id}"),
+        uploader_destination_dir,
     ):
+        try:
+            path = resolve_under(
+                directory,
+                filename,
+                link_targets=(),
+                import_roots=(base_dir or BASE_DIR, uploader_destination_dir),
+            )
+        except ValueError:
+            # e.g. a symbolic link created in the folder that points outside
+            continue
         if path not in candidates:
             candidates.append(path)
 

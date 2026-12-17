@@ -6,7 +6,7 @@ import tempfile
 import uuid
 
 from collections import defaultdict
-from django.http import HttpResponseBadRequest, JsonResponse
+from django.http import HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.views.decorators.http import require_http_methods
 from omeroweb.webclient.decorators import login_required, render_response
 from biomero_importer.utils.ingest_tracker import (
@@ -32,6 +32,10 @@ from .utils import (
     build_extra_params,
     get_uploaded_file_candidates,
     get_all_group_mappings,
+    get_group_folder_path,
+    is_within,
+    resolve_under,
+    safe_upload_filename,
 )
 from convertleica_file_browser.ci_leica_converters_helpers import (
     extract_nested_leica_items,
@@ -41,6 +45,128 @@ logger = logging.getLogger(__name__)
 
 
 _INGEST_INITIALIZED = False
+
+
+class PathNotAllowed(ValueError):
+    """A requested path lies outside the folders the user may import from."""
+
+
+def _find_member_group(conn, group_id=None, group_name=None):
+    """Return the requested group if the user is a member of it.
+
+    Without a requested group, the session's current group is used. Returns
+    None when the requested group is invalid or not one of the user's groups.
+    """
+    if group_id in (None, "") and not group_name:
+        return conn.getGroupFromContext()
+
+    for group in conn.getGroupsMemberOf():
+        if group_id not in (None, ""):
+            if str(group.getId()) == str(group_id).strip():
+                return group
+        elif group.getName() == group_name:
+            return group
+    return None
+
+
+def get_allowed_import_root(conn, group_id=None, group_name=None):
+    """Return the folder the current user may browse and import from.
+
+    Administrators may use the whole import mount. Other users get the folder
+    mapped to the requested group, which must be one of their groups; a group
+    mapped to "root" gets the whole mount. Returns None when the group is not
+    theirs or has no folder mapping.
+    """
+    if conn.isAdmin():
+        return BASE_DIR
+
+    group = _find_member_group(conn, group_id=group_id, group_name=group_name)
+    if group is None:
+        return None
+    return get_group_folder_path(
+        group.getId(),
+        base_dir=BASE_DIR,
+        group_mappings_file_path=GROUP_MAPPINGS_FILE_PATH,
+        config_file_path=CONFIG_FILE_PATH,
+    )
+
+
+def _import_roots(*extra):
+    """Return the folders the importer accepts files from."""
+    return (*extra, BASE_DIR, UPLOADER_DESTINATION_DIR)
+
+
+def _resolve_import_path(base_dir, relative_path, allowed_root, username):
+    """Resolve a selected path, raising PathNotAllowed outside allowed_root."""
+    try:
+        return resolve_under(
+            base_dir,
+            relative_path,
+            root=allowed_root,
+            import_roots=_import_roots(base_dir),
+        )
+    except (TypeError, ValueError) as error:
+        logger.warning(
+            "Refused import path %r for user %s: %s", relative_path, username, error
+        )
+        raise PathNotAllowed("Selected path is outside the allowed folder") from error
+
+
+def _list_offered_entries(folder, allowed_root, username):
+    """Return the names in ``folder`` that the import browser may show.
+
+    ``folder`` itself is already inside ``allowed_root``, so only links can
+    lead elsewhere; plain entries skip the check to keep large folders cheap.
+    Links the import check would refuse are left out, so the browser never
+    offers what an import refuses.
+    """
+    names = []
+    hidden = 0
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            is_junction = getattr(entry, "is_junction", None)
+            is_link = entry.is_symlink() or bool(is_junction and is_junction())
+            if is_link and not is_within(
+                entry.path, allowed_root, import_roots=_import_roots()
+            ):
+                hidden += 1
+                continue
+            names.append(entry.name)
+    if hidden:
+        logger.debug(
+            "Hid %d link(s) to folders outside the allowed folders from user %s",
+            hidden,
+            username,
+        )
+    return names
+
+
+def _offered_children(children, allowed_root, username):
+    """Leave out container children whose files lie outside the allowed folders.
+
+    Leica projects reference their image files by relative paths, which may
+    point anywhere; children without file paths (single-file containers)
+    are kept.
+    """
+    offered = []
+    for child in children:
+        paths = [
+            child.get(key)
+            for key in ("file_path", "lof_file_path")
+            if isinstance(child, dict) and child.get(key)
+        ]
+        if all(
+            is_within(path, allowed_root, import_roots=_import_roots())
+            for path in paths
+        ):
+            offered.append(child)
+    if len(offered) != len(children):
+        logger.debug(
+            "Hid %d container item(s) outside the allowed folders from user %s",
+            len(children) - len(offered),
+            username,
+        )
+    return offered
 
 
 def _atomic_write_json(path, data):
@@ -91,7 +217,9 @@ def _atomic_write_json(path, data):
         raise
 
 
-def expand_nested_selected_items(selected_items):
+def expand_nested_selected_items(
+    selected_items, base_dir=None, allowed_root=None, username=None
+):
     """Expand a single selected Leica container into per-image items."""
     if len(selected_items) != 1:
         return selected_items
@@ -104,14 +232,16 @@ def expand_nested_selected_items(selected_items):
         local_path = selected_item
         existing_uuid = None
 
-    if not local_path or existing_uuid:
+    if not isinstance(local_path, str) or not local_path or existing_uuid:
         return selected_items
 
     file_ext = os.path.splitext(local_path)[1].lower()
     if file_ext not in UPLOADER_NESTED_FILE_EXTENSIONS:
         return selected_items
 
-    absolute_path = os.path.abspath(os.path.join(BASE_DIR, local_path))
+    absolute_path = _resolve_import_path(
+        base_dir or BASE_DIR, local_path, allowed_root, username
+    )
     nested_items = extract_nested_leica_items(absolute_path)
     if not nested_items:
         return selected_items
@@ -205,11 +335,35 @@ def get_folder_contents(request, conn=None, **kwargs):
     else:
         item_path = item_id
 
-    logger.info(f"Connection: {conn.getUser().getName()}")
+    username = conn.getUser().getName()
+    logger.info(f"Connection: {username}")
 
-    # Determine the target path based on item_path or default to root folder
-    target_path = BASE_DIR if item_path is None else os.path.join(BASE_DIR, item_path)
+    allowed_root = get_allowed_import_root(conn, group_id=request.GET.get("group"))
+    if not item_path:
+        if allowed_root is None or not is_within(BASE_DIR, allowed_root):
+            # The browser opens a group-mapped folder by its own path, so the
+            # mount root is only listed for users whose group maps to it.
+            logger.info(
+                "Not listing the import mount root for user %s: group is not mapped to it",
+                username,
+            )
+            return {"contents": [], "item_id": item_id, "metadata": None}
+        target_path = BASE_DIR
+    elif allowed_root is None:
+        logger.warning(
+            "Refused folder listing for user %s without a group folder", username
+        )
+        return HttpResponseForbidden("No import folder is configured for this group.")
+    else:
+        try:
+            target_path = _resolve_import_path(
+                BASE_DIR, item_path, allowed_root, username
+            )
+        except PathNotAllowed:
+            return HttpResponseForbidden("Path is outside the allowed folder.")
     logger.info(f"Target folder: {target_path}")
+    # Error messages name folders relative to the mount, never absolute paths.
+    display_path = os.path.relpath(target_path, BASE_DIR)
 
     # Validate if the path exists
     if not os.path.exists(target_path):
@@ -234,6 +388,10 @@ def get_folder_contents(request, conn=None, **kwargs):
             metadata = EXTENSION_TO_FILE_BROWSER[ext](target_path)
 
         clicked_item_metadata = json.loads(metadata)
+        if isinstance(clicked_item_metadata.get("children"), list):
+            clicked_item_metadata["children"] = _offered_children(
+                clicked_item_metadata["children"], allowed_root, username
+            )
 
         for item in clicked_item_metadata["children"]:
             item_type = item.get("type", None)
@@ -266,7 +424,7 @@ def get_folder_contents(request, conn=None, **kwargs):
         else:
             return HttpResponseBadRequest("Invalid folder ID or path does not exist.")
     else:  # Folder case
-        items = os.listdir(target_path)
+        items = _list_offered_entries(target_path, allowed_root, username)
         # Simplified generic special handling (see settings.py docs):
         # One (and only one) special pattern match -> show just that file.
         # Conflicts / duplicates -> error. Otherwise show normal listing.
@@ -308,7 +466,7 @@ def get_folder_contents(request, conn=None, **kwargs):
         if duplicate_errors:
             return HttpResponseBadRequest(
                 " | ".join(
-                    [f"In folder '{target_path}': {msg}" for msg in duplicate_errors]
+                    [f"In folder '{display_path}': {msg}" for msg in duplicate_errors]
                 )
             )
 
@@ -316,7 +474,7 @@ def get_folder_contents(request, conn=None, **kwargs):
         unique_patterns = {pat for pat, _ in matched_files}
         if len(unique_patterns) > 1:
             return HttpResponseBadRequest(
-                f"Ambiguous special files in '{target_path}': "
+                f"Ambiguous special files in '{display_path}': "
                 + ", ".join(f"{pat}->{fname}" for pat, fname in matched_files)
             )
 
@@ -407,12 +565,25 @@ def import_selected(request, conn=None, **kwargs):
         user_id = current_user.getId()
 
         # Validate the group
-        available_groups = [g.getName() for g in conn.getGroupsMemberOf()]
-        if selected_group not in available_groups:
+        group = _find_member_group(conn, group_name=selected_group)
+        if group is None:
             return JsonResponse(
                 {"error": f"User is not a member of group: {selected_group}"},
                 status=403,
             )
+
+        allowed_root = get_allowed_import_root(conn, group_name=selected_group)
+        if allowed_root is None:
+            return JsonResponse(
+                {"error": "No import folder is configured for this group"},
+                status=403,
+            )
+
+        destination_error = _check_import_destinations(
+            conn, selected_destinations, group.getId()
+        )
+        if destination_error is not None:
+            return destination_error
 
         # Log the import attempt
         logger.info(
@@ -421,7 +592,13 @@ def import_selected(request, conn=None, **kwargs):
         )
 
         # Call process_files with validated group
-        process_files(selected_items, selected_destinations, selected_group, username)
+        process_files(
+            selected_items,
+            selected_destinations,
+            selected_group,
+            username,
+            allowed_root=allowed_root,
+        )
 
         return JsonResponse(
             {
@@ -433,9 +610,55 @@ def import_selected(request, conn=None, **kwargs):
         )
     except json.JSONDecodeError:
         return JsonResponse({"error": "Invalid JSON data"}, status=400)
-    except Exception as e:
-        logger.error(f"Import error: {str(e)}")
-        return JsonResponse({"error": str(e)}, status=500)
+    except PathNotAllowed as e:
+        return JsonResponse({"error": str(e)}, status=403)
+    except Exception:
+        logger.error("Import error", exc_info=True)
+        return JsonResponse({"error": "Import failed; see the server log"}, status=500)
+
+
+def _normalize_destination_type(destination_type, destination_id):
+    """Map a client destination type to its OMERO object type."""
+    if destination_type in ("screens", "Screen"):
+        return "Screen"
+    if destination_type in ("datasets", "Dataset"):
+        return "Dataset"
+    raise ValueError(f"Unknown type {destination_type} for id {destination_id}")
+
+
+def _check_import_destinations(conn, destinations, group_id):
+    """Return an error response unless the user may link to every destination."""
+    for destination in destinations:
+        try:
+            destination_type, destination_id = destination
+            object_type = _normalize_destination_type(destination_type, destination_id)
+            object_id = int(destination_id)
+        except (TypeError, ValueError):
+            return JsonResponse({"error": "Invalid import destination"}, status=400)
+
+        target = conn.getObject(object_type, object_id)
+        if target is None:
+            return JsonResponse(
+                {"error": f"{object_type} {object_id} not found or not accessible"},
+                status=404,
+            )
+        if target.getDetails().getGroup().getId() != group_id:
+            # Web sessions query across all groups; orders import into one.
+            return JsonResponse(
+                {
+                    "error": f"{object_type} {object_id} is not in the selected group"
+                },
+                status=403,
+            )
+        if not target.canLink():
+            return JsonResponse(
+                {
+                    "error": f"You do not have permission to import to "
+                    f"{object_type.lower()} {object_id}"
+                },
+                status=403,
+            )
+    return None
 
 
 @login_required()
@@ -445,6 +668,19 @@ def group_mappings(request, conn=None, **kwargs):
     try:
         if request.method == "GET":
             mappings = get_all_group_mappings()
+            if not conn.isAdmin():
+                # Members only see the mappings of their own groups; the
+                # settings UI (admins) edits the full map.
+                member_ids = {str(g.getId()) for g in conn.getGroupsMemberOf()}
+                mappings = {
+                    gid: value
+                    for gid, value in mappings.items()
+                    if str(gid) in member_ids
+                }
+                logger.debug(
+                    "Group mappings limited to %d member group(s) for non-admin",
+                    len(mappings),
+                )
             return JsonResponse({"mappings": mappings})
 
         # POST
@@ -498,17 +734,31 @@ def group_mappings(request, conn=None, **kwargs):
 
         logger.info("Group mappings updated by %s (ID: %s)", username, user_id)
         return JsonResponse({"message": "Mappings saved successfully"})
-    except Exception as e:
-        logger.error("Error handling group mappings: %s", e)
-        return JsonResponse({"error": str(e)}, status=500)
+    except Exception:
+        logger.error("Error handling group mappings", exc_info=True)
+        return JsonResponse({"error": "Failed to handle group mappings"}, status=500)
 
 
-def process_files(selected_items, selected_destinations, group, username):
+def process_files(
+    selected_items,
+    selected_destinations,
+    group,
+    username,
+    base_dir=None,
+    allowed_root=None,
+):
     """
     Process selected files & destinations to create upload orders with
     appropriate preprocessing.
+
+    Selected paths are relative to ``base_dir`` (default: the import mount)
+    and must stay inside ``allowed_root`` (default: ``base_dir``); otherwise
+    PathNotAllowed is raised before any order is created.
     """
-    selected_items = expand_nested_selected_items(selected_items)
+    base_dir = base_dir or BASE_DIR
+    selected_items = expand_nested_selected_items(
+        selected_items, base_dir, allowed_root, username
+    )
 
     # Group files by preprocessing config
     files_by_preprocessing = defaultdict(list)
@@ -524,13 +774,17 @@ def process_files(selected_items, selected_destinations, group, username):
             local_path = item
             subfile_uuid = None
 
-        if subfile_uuid and local_path.lower().endswith(".zarr"):
-            if subfile_uuid in ("plate", "image"):
-                abs_path = os.path.abspath(os.path.join(BASE_DIR, local_path))
-            else:
-                abs_path = os.path.abspath(os.path.join(BASE_DIR, local_path, subfile_uuid))
-        else:
-            abs_path = os.path.abspath(os.path.join(BASE_DIR, local_path))
+        relative_path = local_path
+        if (
+            isinstance(local_path, str)
+            and isinstance(subfile_uuid, str)
+            and local_path.lower().endswith(".zarr")
+            and subfile_uuid not in ("plate", "image")
+        ):
+            relative_path = os.path.join(local_path, subfile_uuid)
+        abs_path = _resolve_import_path(
+            base_dir, relative_path, allowed_root, username
+        )
 
         logger.info(
             "Importing: %s to %s (UUID: %s)",
@@ -540,14 +794,9 @@ def process_files(selected_items, selected_destinations, group, username):
         )
 
         for sample_parent_type, sample_parent_id in selected_destinations:
-            if sample_parent_type in ("screens", "Screen"):
-                sample_parent_type = "Screen"
-            elif sample_parent_type in ("datasets", "Dataset"):
-                sample_parent_type = "Dataset"
-            else:
-                raise ValueError(
-                    f"Unknown type {sample_parent_type} for id " f"{sample_parent_id}"
-                )
+            sample_parent_type = _normalize_destination_type(
+                sample_parent_type, sample_parent_id
+            )
 
             file_ext = os.path.splitext(local_path)[1].lower()
             preprocessing_key = PREPROCESSING_EXTENSION_MAP.get(file_ext)
@@ -672,6 +921,12 @@ def import_uploaded_file(request, conn=None, **kwargs):
 
         if not filename:
             return JsonResponse({"error": "No filename provided"}, status=400)
+        try:
+            if safe_upload_filename(filename) != filename:
+                raise ValueError("Filename contains a path")
+        except ValueError:
+            logger.warning("Refused uploaded file name %r", filename)
+            return JsonResponse({"error": "Invalid filename"}, status=400)
         if not dataset_id:
             return JsonResponse({"error": "No dataset ID provided"}, status=400)
 
@@ -746,37 +1001,15 @@ def import_uploaded_file(request, conn=None, **kwargs):
         if file_path is None:
             return JsonResponse({"error": f"File not found: {filename}"}, status=404)
 
-        # Verify user has write access to the target dataset
-        if dataset_type == "Dataset":
-            dataset = conn.getObject("Dataset", dataset_id)
-            if dataset is None:
-                return JsonResponse(
-                    {"error": f"Dataset {dataset_id} not found or not accessible"},
-                    status=404,
-                )
-            # Check if user can link (add images) to this dataset
-            if not dataset.canLink():
-                return JsonResponse(
-                    {
-                        "error": f"You do not have permission to import to dataset {dataset_id}"
-                    },
-                    status=403,
-                )
-        elif dataset_type == "Project":
-            project = conn.getObject("Project", dataset_id)
-            if project is None:
-                return JsonResponse(
-                    {"error": f"Project {dataset_id} not found or not accessible"},
-                    status=404,
-                )
-            # Check if user can link (add datasets) to this project
-            if not project.canLink():
-                return JsonResponse(
-                    {
-                        "error": f"You do not have permission to import to project {dataset_id}"
-                    },
-                    status=403,
-                )
+        if resolved_group_id is None:
+            return JsonResponse(
+                {"error": "Could not determine the import group"}, status=403
+            )
+        destination_error = _check_import_destinations(
+            conn, [[dataset_type, dataset_id]], resolved_group_id
+        )
+        if destination_error is not None:
+            return destination_error
 
         # Log the import attempt
         logger.info(
@@ -784,13 +1017,17 @@ def import_uploaded_file(request, conn=None, **kwargs):
             f"attempting to import uploaded file {filename}"
         )
 
-        # Prepare arguments for process_files
-        # We pass the absolute path. process_files uses os.path.join(BASE_DIR, path),
-        # but os.path.join handles absolute paths correctly (ignoring BASE_DIR).
-        selected_items = [file_path]
+        # The upload folder is server-derived; pass the file relative to it.
+        selected_items = [os.path.basename(file_path)]
         selected_destinations = [[dataset_type, dataset_id]]
 
-        process_files(selected_items, selected_destinations, selected_group, username)
+        process_files(
+            selected_items,
+            selected_destinations,
+            selected_group,
+            username,
+            base_dir=os.path.dirname(file_path),
+        )
 
         return JsonResponse(
             {
@@ -801,6 +1038,8 @@ def import_uploaded_file(request, conn=None, **kwargs):
 
     except json.JSONDecodeError:
         return JsonResponse({"error": "Invalid JSON data"}, status=400)
-    except Exception as e:
-        logger.error(f"Import uploaded file error: {str(e)}")
-        return JsonResponse({"error": str(e)}, status=500)
+    except PathNotAllowed as e:
+        return JsonResponse({"error": str(e)}, status=403)
+    except Exception:
+        logger.error("Import uploaded file error", exc_info=True)
+        return JsonResponse({"error": "Import failed; see the server log"}, status=500)

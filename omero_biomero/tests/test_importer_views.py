@@ -238,15 +238,23 @@ class ImporterViewsTests(TestCase):
         user.getName.return_value = username
         user.getId.return_value = user_id
         grp_objs = []
-        for g in groups:
+        for index, g in enumerate(groups, start=1):
             go = MagicMock()
             go.getName.return_value = g
+            go.getId.return_value = index
             grp_objs.append(go)
         conn = MagicMock()
         conn.getUser.return_value = user
         conn.getGroupsMemberOf.return_value = grp_objs
         conn.isAdmin.return_value = admin
+        # Import destinations live in the first group unless a test moves them.
+        self._destination_group(conn, 1)
         return conn
+
+    @staticmethod
+    def _destination_group(conn, group_id):
+        details = conn.getObject.return_value.getDetails.return_value
+        details.getGroup.return_value.getId.return_value = group_id
 
     def _call_get_folder(self, params=None, expect_ok=True):
         req = self.factory.get("/importer/get_folder_contents", data=params or {})
@@ -524,6 +532,7 @@ class ImporterViewsTests(TestCase):
         created = []
         setattr(self.mod, "create_upload_order", lambda order: created.append(order))  # type: ignore[attr-defined]
         open(os.path.join(self.tmp, "exp.db"), "w").close()
+        self._destination_group(self.conn, 2)
         payload = {
             "upload": {
                 "selectedLocal": [{"localPath": "exp.db", "uuid": "ignore"}],
@@ -953,8 +962,25 @@ class ImportUploadedFileTests(TestCase):
         # Mock getGroupFromContext
         current_grp = MagicMock()
         current_grp.getName.return_value = groups[0] if groups else "default"
+        current_grp.getId.return_value = hash(current_grp.getName.return_value) % 1000
         conn.getGroupFromContext.return_value = current_grp
 
+        # Whatever object a test returns from getObject lives in the group the
+        # view switched to (or the current group).
+        def get_object(*args, **kwargs):
+            target = conn.getObject.return_value
+            if target is None:
+                return None
+            group_id = (
+                conn.setGroupForSession.call_args.args[0]
+                if conn.setGroupForSession.call_args
+                else current_grp.getId.return_value
+            )
+            details = target.getDetails.return_value
+            details.getGroup.return_value.getId.return_value = group_id
+            return target
+
+        conn.getObject.side_effect = get_object
         return conn
 
     def _create_test_file(self, filename, user_id=5, content=b"test content"):
@@ -1492,7 +1518,13 @@ class ImportPathContainmentTests(TestCase):
         conn.getGroupsMemberOf.return_value = list(groups.values())
         conn.getGroupFromContext.return_value = groups[current_group]
         conn.getObject.return_value.canLink.return_value = True
+        self._destination_group(conn, self.GROUP_A)
         return conn
+
+    @staticmethod
+    def _destination_group(conn, group_id):
+        details = conn.getObject.return_value.getDetails.return_value
+        details.getGroup.return_value.getId.return_value = group_id
 
     def _folder(self, item_id=None, group=GROUP_A):
         params = {"group": group}
@@ -1578,9 +1610,7 @@ class ImportPathContainmentTests(TestCase):
         response = self._import(["grpA/a.tif"])
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.created[0]["Files"], [os.path.join(self.base, "grpA", "a.tif")])
-        self.conn.getObject.assert_called_with(
-            "Dataset", 5, opts={"omero.group": str(self.GROUP_A)}
-        )
+        self.conn.getObject.assert_called_with("Dataset", 5)
 
     def test_import_rejects_paths_outside_group_folder(self):
         relative_outside = os.path.join(os.path.relpath(self.outside, self.base), "outside.tif")
@@ -1598,6 +1628,67 @@ class ImportPathContainmentTests(TestCase):
     def test_import_rejects_group_without_mapping(self):
         self.assertEqual(self._import(["grpA/a.tif"], group="U").status_code, 403)
         self.assertEqual(self.created, [])
+
+    def test_import_refuses_destination_in_another_group(self):
+        # Web sessions query all groups, so the destination group is checked.
+        self._destination_group(self.conn, self.GROUP_ROOT)
+        self.assertEqual(self._import(["grpA/a.tif"]).status_code, 403)
+        self.assertEqual(self.created, [])
+
+    def test_root_mapped_group_imports_anywhere_in_mount(self):
+        self._destination_group(self.conn, self.GROUP_ROOT)
+        self.assertEqual(self._import(["secret.tif"], group="R").status_code, 200)
+        self.assertEqual(self.created[0]["Files"], [os.path.join(self.base, "secret.tif")])
+
+    def test_admin_imports_outside_any_group_folder(self):
+        self.conn.isAdmin.return_value = True
+        self._destination_group(self.conn, self.GROUP_UNMAPPED)
+        self.assertEqual(self._import(["secret.tif"], group="U").status_code, 200)
+        self.assertEqual(self.created[0]["Files"], [os.path.join(self.base, "secret.tif")])
+
+    def test_upload_from_before_upgrade_is_imported_from_user_folder(self):
+        # Uploads finished across the upgrade land in user_<id> (see the TUS
+        # test); with group folders enabled they must still be found there.
+        tus_dest = os.path.join(self.base, "tus")
+        os.makedirs(os.path.join(tus_dest, "user_5"))
+        open(os.path.join(tus_dest, "user_5", "old.tif"), "w").close()
+        self.mod.UPLOADER_DESTINATION_DIR = tus_dest
+        with open(self.mod.CONFIG_FILE_PATH, "w", encoding="utf-8") as fh:
+            json.dump({"UPLOADER": {"upload_to_group_folder": True}}, fh)
+        self.conn.getUser.return_value.getId.return_value = 5
+        self.conn.getObject.return_value.canLink.return_value = True
+        request = self.factory.post(
+            "/api/importer/import_uploaded_file/",
+            data=json.dumps({"filename": "old.tif", "datasetId": 1, "groupId": self.GROUP_A}),
+            content_type="application/json",
+        )
+        response = self.mod.import_uploaded_file(request, conn=self.conn)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.created[0]["Files"], [os.path.join(tus_dest, "user_5", "old.tif")])
+
+    def test_uploaded_file_destination_must_be_in_selected_group(self):
+        tus_dest = os.path.join(self.base, "tus")
+        os.makedirs(os.path.join(tus_dest, "user_5"))
+        open(os.path.join(tus_dest, "user_5", "new.tif"), "w").close()
+        self.mod.UPLOADER_DESTINATION_DIR = tus_dest
+        self.conn.getUser.return_value.getId.return_value = 5
+        self._destination_group(self.conn, self.GROUP_ROOT)
+        request = self.factory.post(
+            "/api/importer/import_uploaded_file/",
+            data=json.dumps({"filename": "new.tif", "datasetId": 1, "groupId": self.GROUP_A}),
+            content_type="application/json",
+        )
+        response = self.mod.import_uploaded_file(request, conn=self.conn)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.created, [])
+
+    def test_folder_errors_do_not_reveal_absolute_paths(self):
+        for name in ("a.xlef", "b.xlef"):
+            open(os.path.join(self.base, "grpA", name), "w").close()
+        self.mod.FILE_OR_EXTENSION_PATTERNS_EXCLUSIVE = [".xlef"]
+        response = self._folder("grpA")
+        self.assertEqual(response.status_code, 400)
+        self.assertNotIn(self.base, response.content.decode())
 
     def test_import_requires_link_permission_on_destination(self):
         self.conn.getObject.return_value.canLink.return_value = False

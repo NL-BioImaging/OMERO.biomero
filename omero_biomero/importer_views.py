@@ -276,6 +276,10 @@ def get_folder_contents(request, conn=None, **kwargs):
         if allowed_root is None or not is_within(BASE_DIR, allowed_root):
             # The browser opens a group-mapped folder by its own path, so the
             # mount root is only listed for users whose group maps to it.
+            logger.info(
+                "Not listing the import mount root for user %s: group is not mapped to it",
+                username,
+            )
             return {"contents": [], "item_id": item_id, "metadata": None}
         target_path = BASE_DIR
     elif allowed_root is None:
@@ -291,6 +295,8 @@ def get_folder_contents(request, conn=None, **kwargs):
         except PathNotAllowed:
             return HttpResponseForbidden("Path is outside the allowed folder.")
     logger.info(f"Target folder: {target_path}")
+    # Error messages name folders relative to the mount, never absolute paths.
+    display_path = os.path.relpath(target_path, BASE_DIR)
 
     # Validate if the path exists
     if not os.path.exists(target_path):
@@ -389,7 +395,7 @@ def get_folder_contents(request, conn=None, **kwargs):
         if duplicate_errors:
             return HttpResponseBadRequest(
                 " | ".join(
-                    [f"In folder '{target_path}': {msg}" for msg in duplicate_errors]
+                    [f"In folder '{display_path}': {msg}" for msg in duplicate_errors]
                 )
             )
 
@@ -397,7 +403,7 @@ def get_folder_contents(request, conn=None, **kwargs):
         unique_patterns = {pat for pat, _ in matched_files}
         if len(unique_patterns) > 1:
             return HttpResponseBadRequest(
-                f"Ambiguous special files in '{target_path}': "
+                f"Ambiguous special files in '{display_path}': "
                 + ", ".join(f"{pat}->{fname}" for pat, fname in matched_files)
             )
 
@@ -535,9 +541,9 @@ def import_selected(request, conn=None, **kwargs):
         return JsonResponse({"error": "Invalid JSON data"}, status=400)
     except PathNotAllowed as e:
         return JsonResponse({"error": str(e)}, status=403)
-    except Exception as e:
-        logger.error(f"Import error: {str(e)}")
-        return JsonResponse({"error": str(e)}, status=500)
+    except Exception:
+        logger.error("Import error", exc_info=True)
+        return JsonResponse({"error": "Import failed; see the server log"}, status=500)
 
 
 def _normalize_destination_type(destination_type, destination_id):
@@ -559,13 +565,19 @@ def _check_import_destinations(conn, destinations, group_id):
         except (TypeError, ValueError):
             return JsonResponse({"error": "Invalid import destination"}, status=400)
 
-        target = conn.getObject(
-            object_type, object_id, opts={"omero.group": str(group_id)}
-        )
+        target = conn.getObject(object_type, object_id)
         if target is None:
             return JsonResponse(
                 {"error": f"{object_type} {object_id} not found or not accessible"},
                 status=404,
+            )
+        if target.getDetails().getGroup().getId() != group_id:
+            # Web sessions query across all groups; orders import into one.
+            return JsonResponse(
+                {
+                    "error": f"{object_type} {object_id} is not in the selected group"
+                },
+                status=403,
             )
         if not target.canLink():
             return JsonResponse(
@@ -638,9 +650,9 @@ def group_mappings(request, conn=None, **kwargs):
 
         logger.info("Group mappings updated by %s (ID: %s)", username, user_id)
         return JsonResponse({"message": "Mappings saved successfully"})
-    except Exception as e:
-        logger.error("Error handling group mappings: %s", e)
-        return JsonResponse({"error": str(e)}, status=500)
+    except Exception:
+        logger.error("Error handling group mappings", exc_info=True)
+        return JsonResponse({"error": "Failed to handle group mappings"}, status=500)
 
 
 def process_files(
@@ -937,6 +949,19 @@ def import_uploaded_file(request, conn=None, **kwargs):
                     status=403,
                 )
 
+        target = dataset if dataset_type == "Dataset" else (
+            project if dataset_type == "Project" else None
+        )
+        if (
+            target is not None
+            and resolved_group_id is not None
+            and target.getDetails().getGroup().getId() != resolved_group_id
+        ):
+            return JsonResponse(
+                {"error": f"{dataset_type} {dataset_id} is not in the selected group"},
+                status=403,
+            )
+
         # Log the import attempt
         logger.info(
             f"User {username} (ID: {current_user.getId()}, group: {selected_group}) "
@@ -966,6 +991,6 @@ def import_uploaded_file(request, conn=None, **kwargs):
         return JsonResponse({"error": "Invalid JSON data"}, status=400)
     except PathNotAllowed as e:
         return JsonResponse({"error": str(e)}, status=403)
-    except Exception as e:
-        logger.error(f"Import uploaded file error: {str(e)}")
-        return JsonResponse({"error": str(e)}, status=500)
+    except Exception:
+        logger.error("Import uploaded file error", exc_info=True)
+        return JsonResponse({"error": "Import failed; see the server log"}, status=500)

@@ -1071,6 +1071,33 @@ class TusUploadIdentityTests(TusViewsTestCase):
         for response in (options, head, patch_response):
             self.assertNotIn("Access-Control-Allow-Origin", response)
 
+    def test_upload_started_before_upgrade_uses_user_folder(self):
+        # Metadata written by the previous version has no validated
+        # username/group_id; its client-supplied values must not be used.
+        self._write_uploader_config(upload_to_group_folder=True)
+        self._write_group_mappings({"17": {"folder": "grpA"}})
+        resource_id = self._create_upload(filename="old.tif", size=4)
+        meta = self.mod.load_metadata(resource_id)
+        del meta["username"], meta["group_id"]
+        meta["metadata"].update({"groupId": "17", "username": "mallory"})
+        self.mod.save_metadata(resource_id, meta)
+
+        self.assertEqual(self._finish(resource_id).status_code, 204)
+        self.assertEqual(
+            self._files_under(self.tmp_dest_dir), {os.path.join("user_123", "old.tif")}
+        )
+        self.assertFalse(os.path.exists(os.path.join(self.tmp_base_dir, "grpA")))
+
+    def test_finalize_errors_do_not_reveal_paths(self):
+        resource_id = self._create_upload(size=4)
+        with patch.object(
+            self.mod.TusUploadView, "_finalize_upload",
+            side_effect=PermissionError(f"denied: {self.tmp_dest_dir}"),
+        ):
+            response = self._finish(resource_id)
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn(self.tmp_dest_dir, response.content.decode())
+
     def test_permission_walk_stops_at_boundary(self):
         outside = tempfile.mkdtemp(prefix="tus_test_outside_")
         self.addCleanup(shutil.rmtree, outside, True)

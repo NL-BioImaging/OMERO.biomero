@@ -191,6 +191,10 @@ def get_group_folder_path(group_id, base_dir=None, group_mappings_file_path=None
     return os.path.join(base_dir, folder)
 
 
+class MissingGroupFolderError(Exception):
+    """Upload to group folder is on, but the upload's group has no folder mapping."""
+
+
 def get_upload_storage_dir(
     user_id,
     username=None,
@@ -201,22 +205,30 @@ def get_upload_storage_dir(
     group_mappings_file_path=None,
     uploader_destination_dir=None,
 ):
-    """Return the directory where uploaded files should be assembled for a user."""
+    """Return the directory where uploaded files should be assembled for a user.
+
+    The default uploader destination applies only while "Upload to group
+    folder" is off. When it is on, uploads go to the group's mapped folder and
+    there is no fallback: the importer reads from the group folder, so an
+    upload outside it could not be imported.
+
+    Raises:
+        MissingGroupFolderError: upload to group folder is on and the group
+            (or username) is missing, or the group has no folder mapping.
+    """
     base_dir = base_dir or BASE_DIR
     config_file_path = config_file_path or CONFIG_FILE_PATH
     group_mappings_file_path = group_mappings_file_path or GROUP_MAPPINGS_FILE_PATH
     uploader_destination_dir = uploader_destination_dir or UPLOADER_DESTINATION_DIR
 
-    default_dir = os.path.join(uploader_destination_dir, f"user_{user_id}")
-
     if not is_upload_to_group_folder_enabled(config_file_path):
-        return default_dir
+        return os.path.join(uploader_destination_dir, f"user_{user_id}")
 
     if not username or group_id is None:
-        logger.warning(
-            "Upload-to-group-folder is enabled but username/group_id missing; using default uploader destination"
+        raise MissingGroupFolderError(
+            "Uploads are saved in the group folder, but the upload names no "
+            "group or user."
         )
-        return default_dir
 
     group_folder_path = get_group_folder_path(
         group_id,
@@ -224,11 +236,10 @@ def get_upload_storage_dir(
         group_mappings_file_path=group_mappings_file_path,
     )
     if not group_folder_path:
-        logger.warning(
-            "Upload-to-group-folder is enabled but no group folder mapping exists for group %s; using default uploader destination",
-            group_id,
+        raise MissingGroupFolderError(
+            "Uploads are saved in the group folder, but the selected group has "
+            "none. Ask an administrator to map a folder for this group."
         )
-        return default_dir
 
     return os.path.join(group_folder_path, "uploads", username)
 
@@ -248,21 +259,33 @@ def get_uploaded_file_candidates(
     uploader_destination_dir = uploader_destination_dir or UPLOADER_DESTINATION_DIR
 
     candidates = []
-    primary_dir = get_upload_storage_dir(
-        user_id,
-        username=username,
-        group_id=group_id,
-        base_dir=base_dir,
-        config_file_path=config_file_path,
-        group_mappings_file_path=group_mappings_file_path,
-        uploader_destination_dir=uploader_destination_dir,
-    )
+    try:
+        primary_dir = get_upload_storage_dir(
+            user_id,
+            username=username,
+            group_id=group_id,
+            base_dir=base_dir,
+            config_file_path=config_file_path,
+            group_mappings_file_path=group_mappings_file_path,
+            uploader_destination_dir=uploader_destination_dir,
+        )
+    except MissingGroupFolderError as e:
+        # No current upload can be in a group folder that does not exist;
+        # files uploaded before the setting was on are still found below.
+        logger.debug(
+            f"Skipping the group folder when looking for {filename} "
+            f"(group {group_id}): {e}"
+        )
+        primary_dir = None
 
-    for path in (
-        os.path.join(primary_dir, filename),
+    paths = [
         os.path.join(uploader_destination_dir, f"user_{user_id}", filename),
         os.path.join(uploader_destination_dir, filename),
-    ):
+    ]
+    if primary_dir:
+        paths.insert(0, os.path.join(primary_dir, filename))
+
+    for path in paths:
         if path not in candidates:
             candidates.append(path)
 

@@ -1,4 +1,8 @@
 // Description: Utility functions for the biomero
+
+// biomero-config.json booleans arrive as JSON booleans or as the string "True".
+export const configFlagEnabled = (value) => value === true || value === "True";
+
 export const codePointNameCompare = (left, right) => {
   const a = String(left || "").toLocaleLowerCase();
   const b = String(right || "").toLocaleLowerCase();

@@ -1113,6 +1113,25 @@ class ImportUploadedFileTests(TestCase):
             ],
         )
 
+    def test_import_uploaded_file_finds_earlier_upload_when_group_has_no_folder(self):
+        # A file uploaded while "Upload to group folder" was off stays
+        # importable after it is turned on, even for a group without a folder.
+        self._write_uploader_config(upload_to_group_folder=True)
+        conn = self._fake_conn(["grp1"], user_id=5, username="alice")
+        file_path = self._create_test_file("earlier.tif", user_id=5)
+
+        dataset = MagicMock()
+        dataset.canLink.return_value = True
+        conn.getObject.return_value = dataset
+
+        resp = self._call_import(
+            {"filename": "earlier.tif", "datasetId": 123, "datasetType": "Dataset"},
+            conn,
+        )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._process_files_calls[0]["items"], [file_path])
+
     def test_invalid_json(self):
         """Should handle invalid JSON gracefully."""
         conn = self._fake_conn(["grp1"])

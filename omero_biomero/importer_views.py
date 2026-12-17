@@ -985,7 +985,6 @@ def import_uploaded_file(request, conn=None, **kwargs):
                 selected_group = current_group.getName()
                 resolved_group_id = current_group.getId()
             if resolved_group_id is None:
-            logger.warning("Refused uploaded-file import: import group not determined")
                 for group in groups_member_of:
                     if selected_group and group.getName() == selected_group:
                         resolved_group_id = group.getId()
@@ -1009,6 +1008,7 @@ def import_uploaded_file(request, conn=None, **kwargs):
             return JsonResponse({"error": f"File not found: {filename}"}, status=404)
 
         if resolved_group_id is None:
+            logger.warning("Refused uploaded-file import: import group not determined")
             return JsonResponse(
                 {"error": "Could not determine the import group"}, status=403
             )

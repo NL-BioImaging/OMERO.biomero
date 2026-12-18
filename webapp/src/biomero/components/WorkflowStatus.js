@@ -96,7 +96,7 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
             emptyText="No runs match these filters. Try a wider date range." onPage={changeFilters} />
         </> : <WorkflowJobs active={active} isAdmin={isAdmin} />}
       </div>
-      <Drawer isOpen={Boolean(openId)} onClose={() => setOpenId(null)} title="Run details" size="min(640px, 90%)" style={DRAWER_STYLE}>
+      <Drawer isOpen={Boolean(openId)} onClose={() => setOpenId(null)} title="Run details" size="min(760px, 95%)" style={DRAWER_STYLE}>
         {openId && <WorkflowRunDetail key={openId} id={openId} onReuse={id => { setOpenId(null); onReuse(id); }} />}
       </Drawer>
     </div>

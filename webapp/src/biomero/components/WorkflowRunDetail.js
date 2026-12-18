@@ -38,9 +38,10 @@ function StepsTable({ steps }) {
       <td className="whitespace-nowrap">{step.name} {step.version}</td>
       <td><Tag minimal intent={statusIntent(step.status)}>{step.status}</Tag></td>
       <td className="whitespace-nowrap">{step.started ? startedLabel(step.started) : "-"}</td>
-      <td>{durationLabel(step.started, step.ended) || "-"}</td>
-      <td>{step.jobs.length ? step.jobs.map(job => <div key={job.slurm_job_id}>
-        <span className="font-mono">{job.slurm_job_id}</span> {job.state} {job.progress}</div>) : "-"}</td>
+      <td className="whitespace-nowrap">{durationLabel(step.started, step.ended) || "-"}</td>
+      <td className="whitespace-nowrap">{step.jobs.length ? step.jobs.map(job => <div key={job.slurm_job_id}>
+        <span className="font-mono">{job.slurm_job_id}</span>{" "}
+        <Tag minimal round intent={statusIntent(job.state)}>{job.state}</Tag>{job.progress ? ` ${job.progress}` : ""}</div>) : "-"}</td>
     </tr>)}</tbody>
   </HTMLTable></div>;
 }

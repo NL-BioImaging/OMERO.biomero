@@ -170,3 +170,15 @@ test("a page left open resolves the date preset again on every refresh", async (
   await act(async () => { jest.advanceTimersByTime(POLL_INTERVAL_MS); });
   expect(Date.parse(lastParams().date_to)).toBeGreaterThan(Date.parse(first.date_to));
 });
+
+test("when the request for a changed filter fails, the old rows are not shown under the new filter", async () => {
+  fetchImportHistory.mockResolvedValueOnce(page([order()])).mockRejectedValue(new Error("offline"));
+  render(<ImportMonitor active isAdmin={false} />);
+  await settle();
+  expect(screen.getByText("a.tif")).toBeInTheDocument();
+  userEvent.click(screen.getByRole("checkbox", { name: "All my groups" }));
+  await settle();
+  expect(screen.queryByText("a.tif")).not.toBeInTheDocument();
+  expect(screen.getByText(/Could not load the list/)).toBeInTheDocument();
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});

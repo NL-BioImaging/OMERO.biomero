@@ -224,6 +224,7 @@ class BiomeroViewTests(TestCase):
         )
 
     def test_status_dashboard_mode_for_every_flag_and_metabase_setting_combination(self):
+        from omero_biomero import biomero_views
         from omero_biomero.biomero_views import status_dashboard_mode
         complete = {"METABASE_SITE_URL": "https://mb.example.org", "METABASE_SECRET_KEY": "k",
                     "METABASE_WORKFLOWS_DB_PAGE_DASHBOARD_ID": "1", "METABASE_IMPORTS_DB_PAGE_DASHBOARD_ID": "2"}
@@ -243,12 +244,22 @@ class BiomeroViewTests(TestCase):
         for flag, settings, mode, warns in cases:
             env = dict(settings, **({"BIOMERO_STATUS_DASHBOARD": flag} if flag is not None else {}))
             with self.subTest(flag=flag, settings=sorted(settings)), patch.dict(os.environ, env, clear=True):
+                biomero_views._WARNED.clear()
                 if warns:
                     with self.assertLogs("omero_biomero.biomero_views", level="WARNING"):
                         self.assertEqual(status_dashboard_mode(), mode)
                 else:
                     with self.assertNoLogs("omero_biomero.biomero_views", level="WARNING"):
                         self.assertEqual(status_dashboard_mode(), mode)
+
+    def test_a_configuration_warning_is_logged_once_not_on_every_render(self):
+        from omero_biomero import biomero_views
+        biomero_views._WARNED.clear()
+        with patch.dict(os.environ, {"BIOMERO_STATUS_DASHBOARD": "metabase"}, clear=True):
+            with self.assertLogs("omero_biomero.biomero_views", level="WARNING") as logs:
+                for _ in range(5):
+                    self.assertEqual(biomero_views.status_dashboard_mode(), "native")
+        self.assertEqual(len(logs.records), 1)
 
     def test_page_renders_without_any_metabase_setting_and_creates_no_token(self):
         with patch.dict(os.environ, {}, clear=True), patch(

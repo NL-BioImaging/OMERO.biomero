@@ -145,7 +145,7 @@ test("statistics load only once they are opened", async () => {
   await settle();
   expect(fetchWorkflowStats).toHaveBeenCalledTimes(1);
   expect(fetchWorkflowStats.mock.calls[0][0].status).toBeUndefined();
-  expect(screen.getByText("Runs per workflow and version")).toBeInTheDocument();
+  expect(screen.getByText("Task runs per workflow and version")).toBeInTheDocument();
   expect(screen.getByText("5m")).toBeInTheDocument();
 });
 

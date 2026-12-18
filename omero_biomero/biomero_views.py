@@ -31,6 +31,16 @@ METABASE_SETTINGS = (
 )
 
 
+_WARNED = set()
+
+
+def _warn_once(message):
+    """Log a configuration warning once per process, not on every page render."""
+    if message not in _WARNED:
+        _WARNED.add(message)
+        logger.warning(message)
+
+
 def status_dashboard_mode():
     """Resolve which monitor the Import > Monitor and Analyze > Status tabs show.
 
@@ -42,18 +52,14 @@ def status_dashboard_mode():
     """
     requested = os.environ.get(STATUS_DASHBOARD_ENV, "").strip().lower()
     if requested not in ("", STATUS_DASHBOARD_NATIVE, STATUS_DASHBOARD_METABASE):
-        logger.warning(
-            f"{STATUS_DASHBOARD_ENV}={requested!r} is not 'native' or 'metabase'; using native"
-        )
+        _warn_once(f"{STATUS_DASHBOARD_ENV}={requested!r} is not 'native' or 'metabase'; using native")
         return STATUS_DASHBOARD_NATIVE
     if requested != STATUS_DASHBOARD_METABASE:
         logger.debug("Status dashboards: native pages")
         return STATUS_DASHBOARD_NATIVE
     missing = [name for name in METABASE_SETTINGS if not os.environ.get(name)]
     if missing:
-        logger.warning(
-            f"{STATUS_DASHBOARD_ENV}=metabase, but {', '.join(missing)} is not set; using native"
-        )
+        _warn_once(f"{STATUS_DASHBOARD_ENV}=metabase, but {', '.join(missing)} is not set; using native")
         return STATUS_DASHBOARD_NATIVE
     logger.debug("Status dashboards: Metabase embeds")
     return STATUS_DASHBOARD_METABASE

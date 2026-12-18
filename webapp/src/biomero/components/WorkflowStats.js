@@ -53,13 +53,13 @@ export default function WorkflowStats({ params, active }) {
       {failed && <Callout intent="warning" compact role="status">Statistics could not be loaded.</Callout>}
       {!stats && !failed && <Spinner size={20} aria-label="Loading statistics" />}
       {stats && <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 p-2">
-        <BarRows title="Runs per workflow and version" rows={stats.by_workflow} value={row => row.runs}
+        <BarRows title="Task runs per workflow and version" rows={stats.by_workflow} value={row => row.runs}
           label={row => `${row.name} ${row.version || ""}`.trim()} />
-        <BarRows title="Average duration" rows={stats.by_workflow.filter(row => row.average_seconds != null)}
+        <BarRows title="Average task duration" rows={stats.by_workflow.filter(row => row.average_seconds != null)}
           value={row => row.average_seconds} label={row => `${row.name} ${row.version || ""}`.trim()}
           valueLabel={row => averageLabel(row.average_seconds)} />
         <BarRows title="Runs per day (UTC)" rows={stats.per_day} value={row => row.runs} label={row => row.day} />
-        <BarRows title="Slurm jobs by state" rows={stats.jobs_by_state} value={row => row.jobs} label={row => row.state || "unknown"} />
+        <BarRows title="Slurm jobs by state (all tasks)" rows={stats.jobs_by_state} value={row => row.jobs} label={row => row.state || "unknown"} />
       </div>}
     </Collapse>
   </div>;

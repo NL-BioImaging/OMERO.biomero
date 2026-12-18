@@ -7,9 +7,9 @@ import { Button, Drawer, H4, ProgressBar, Tab, Tabs, Tag } from "@blueprintjs/co
 import { fetchWorkflowHistory } from "../../apiService";
 import HistoryFilters, { defaultFilters, filtersToParams } from "../../shared/components/HistoryFilters";
 import HistoryList from "../../shared/components/HistoryList";
-import { durationLabel, startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
+import { startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
 import useHistoryList from "../../shared/useHistoryList";
-import { useNow } from "../../shared/usePolling";
+import LiveElapsed from "../../shared/components/LiveElapsed";
 import { statusIntent } from "./PreviousRuns";
 import WorkflowJobs from "./WorkflowJobs";
 import WorkflowRunDetail, { FINAL_STATUSES } from "./WorkflowRunDetail";
@@ -37,7 +37,6 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
   const fetchRuns = useCallback((query, signal) => fetchWorkflowHistory(query.q, query.offset, signal, query), []);
   const list = useHistoryList(fetchRuns, params, active && view === "runs");
   const statsParams = useMemo(() => ({ ...params, offset: undefined, status: undefined }), [params]);
-  const now = useNow(active);
   const showUsers = filters.allUsers;
   const showGroup = filters.allGroups || filters.allUsers;
   const columns = useMemo(() => [
@@ -61,7 +60,7 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
         <span className="text-xs">{run.progress}</span></td>
       <td className="truncate" title={run.task}>{run.task}</td>
       <td>{startedLabel(run.started)}</td>
-      <td>{final ? "-" : durationLabel(run.started, now) || "-"}</td>
+      <td>{final ? "-" : <LiveElapsed started={run.started} active={active} />}</td>
       {showUsers && <td className="truncate">{run.user_name}</td>}
       {showGroup && <td className="truncate">{run.group_name}</td>}
       <td><Button small minimal icon="list-detail-view" onClick={() => setOpenId(run.workflow_id)}

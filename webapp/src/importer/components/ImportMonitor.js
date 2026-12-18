@@ -7,9 +7,9 @@ import { Button, Drawer, H4, Tag, Tooltip } from "@blueprintjs/core";
 import { fetchImportHistory } from "../../apiService";
 import HistoryFilters, { defaultFilters, filtersToParams } from "../../shared/components/HistoryFilters";
 import HistoryList from "../../shared/components/HistoryList";
-import { durationLabel, objectUrl, startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
+import { objectUrl, startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
 import useHistoryList from "../../shared/useHistoryList";
-import { useNow } from "../../shared/usePolling";
+import LiveElapsed from "../../shared/components/LiveElapsed";
 import ImportDetail from "./ImportDetail";
 import { ImportStageTag, isFinalStage, stageRowTint } from "./ImportStageTag";
 
@@ -24,7 +24,6 @@ export default function ImportMonitor({ active, isAdmin }) {
   // The server follows the group selected at the top; switching it reloads the page.
   const params = useMemo(() => filtersToParams(filters), [filters]);
   const list = useHistoryList(fetchImportHistory, params, active);
-  const now = useNow(active);
   const showGroup = filters.allGroups || filters.allUsers;
   const columns = useMemo(() => [
     column("stage", "Status", 170, 120), column("uuid", "Import ID", 110), column("files", "Files", 230, 120),
@@ -37,7 +36,6 @@ export default function ImportMonitor({ active, isAdmin }) {
 
   const renderRow = order => {
     const final = isFinalStage(order.stage);
-    const elapsed = durationLabel(order.started, final ? order.updated : now);
     const destinationLink = order.destination && objectUrl(order.destination.type, order.destination.id);
     return <tr key={order.uuid} className={stageRowTint(order.stage)}>
       <td><ImportStageTag stage={order.stage} /></td>
@@ -51,7 +49,7 @@ export default function ImportMonitor({ active, isAdmin }) {
         : `${order.destination_type} ${order.destination_id}`}</td>
       <td>{ORIGIN_LABELS[order.origin] || order.origin}</td>
       <td>{startedLabel(order.started)}</td>
-      <td>{elapsed || "-"}</td>
+      <td><LiveElapsed started={order.started} ended={final ? order.updated : null} active={active} /></td>
       {filters.allUsers && <td className="truncate">{order.user_name}</td>}
       {showGroup && <td className="truncate">{order.group_name}</td>}
       <td><Button small minimal icon="list-detail-view" onClick={() => setOpenUuid(order.uuid)}

@@ -607,15 +607,20 @@ def workflow_history_list(request, conn=None, **kwargs):
         return JsonResponse({'error': 'Workflow history is unavailable.'}, status=503)
 
 
-def _workflow_task_conditions(conn, filters):
-    """Conditions on the task table for a user's own workflows, with scope, date and name search."""
+def _task_conditions(conn, filters):
+    """Conditions on the task table: scope, date and name search. The Slurm jobs tab uses the same."""
     task = TaskExecution.__table__
     conditions = _scope_conditions(conn, filters, task.c.user_id, task.c.group_id, task.c.start_time)
-    conditions.extend(~func.lower(task.c.task_name).startswith(prefix, autoescape=True)
-                      for prefix in INFRASTRUCTURE_TASK_PREFIXES)
     if filters.query:
         conditions.append(task.c.task_name.icontains(filters.query, autoescape=True))
     return conditions
+
+
+def _workflow_task_conditions(conn, filters):
+    """The task conditions without the infrastructure tasks (transfer, conversion, results import)."""
+    task = TaskExecution.__table__
+    return _task_conditions(conn, filters) + [
+        ~func.lower(task.c.task_name).startswith(prefix, autoescape=True) for prefix in INFRASTRUCTURE_TASK_PREFIXES]
 
 
 @login_required()
@@ -640,7 +645,7 @@ def workflow_history_stats(request, conn=None, **kwargs):
     jobs_by_state = (select(job_progress.c.status, func.count().label('jobs'))
                      .select_from(job.join(job_progress, job_progress.c.slurm_job_id == job.c.slurm_job_id)
                                   .join(task, task.c.task_id == job.c.task_id))
-                     .where(*task_conditions).group_by(job_progress.c.status).order_by(func.count().desc()))
+                     .where(*_task_conditions(conn, filters)).group_by(job_progress.c.status).order_by(func.count().desc()))
     try:
         with history_tracker() as tracker:
             with tracker.factory.datastore.engine.connect() as db:
@@ -669,8 +674,7 @@ def workflow_jobs_list(request, conn=None, **kwargs):
                         task.c.task_version, task.c.user_id, task.c.group_id, task.c.start_time, task.c.end_time)
                  .select_from(job.join(task, task.c.task_id == job.c.task_id)
                               .outerjoin(job_progress, job_progress.c.slurm_job_id == job.c.slurm_job_id))
-                 .where(*_scope_conditions(conn, filters, task.c.user_id, task.c.group_id, task.c.start_time),
-                        *([task.c.task_name.icontains(filters.query, autoescape=True)] if filters.query else [])))
+                 .where(*_task_conditions(conn, filters)))
     count = select(func.count()).select_from(statement.subquery())
     statement = statement.order_by(task.c.start_time.desc(), job.c.slurm_job_id.desc())
     try:

@@ -8,6 +8,9 @@ from urllib.parse import urlsplit
 # [UI] keys shared by the settings API and the run endpoint's batch limit.
 UI_MAX_BATCH_JOBS = "max_batch_jobs"
 UI_ALLOW_DANGEROUS_JOBS = "allow_dangerous_jobs"
+# [UI] seconds the web waits for a workflow descriptor from GitHub; blank = default.
+UI_DESCRIPTOR_LOOKUP_TIMEOUT = "descriptor_lookup_timeout"
+MAX_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS = 60
 
 
 class ConfigValidationError(ValueError):
@@ -68,6 +71,15 @@ def validate_ini_sections(sections, *, complete=False):
                     not re.fullmatch(r"[0-9]*", str(timeout).strip())):
                 fields["SLURM.ssh_recovery_timeout"] = (
                     "Recovery window must be a whole number of seconds, zero or greater, "
+                    "or blank for the default."
+                )
+
+        if section == "UI" and UI_DESCRIPTOR_LOOKUP_TIMEOUT in values:
+            seconds = str(values[UI_DESCRIPTOR_LOOKUP_TIMEOUT]).strip()
+            if seconds and not (seconds.isdigit()
+                                and 1 <= int(seconds) <= MAX_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS):
+                fields[f"UI.{UI_DESCRIPTOR_LOOKUP_TIMEOUT}"] = (
+                    f"Use a whole number of seconds from 1 to {MAX_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS}, "
                     "or blank for the default."
                 )
 

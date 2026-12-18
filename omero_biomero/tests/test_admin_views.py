@@ -645,6 +645,19 @@ class AdminConfigTests(TestCase):
                 self.assertEqual(parsed["SLURM"]["ssh_recovery_timeout"], seconds.strip())
                 self.assertEqual(parsed["SLURM"]["keep"], "value")
 
+    def test_descriptor_lookup_timeout_accepts_seconds_or_blank_and_rejects_the_rest(self):
+        for seconds, accepted in (("", True), ("5", True), ("60", True), ("0", False),
+                                  ("61", False), ("1.5", False), ("slow", False)):
+            with self.subTest(seconds=seconds):
+                ini = Path(self._create_tempfile("[UI]\nkeep=value\n"))
+                before = ini.read_bytes()
+                response = self._post_config({"config": {"UI": {
+                    "descriptor_lookup_timeout": seconds}}}, ini)
+                self.assertEqual(response.status_code, 200 if accepted else 400)
+                if not accepted:
+                    self.assertIn("UI.descriptor_lookup_timeout", json.loads(response.content)["fields"])
+                    self.assertEqual(ini.read_bytes(), before)
+
     def test_original_pixel_policy_round_trip_without_zarr_input_requirement(self):
         ini = Path(self._create_tempfile("[UI]\nkeep=value\n"))
         for workflows in ('["seg"]', '[]', ''):

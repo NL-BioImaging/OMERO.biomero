@@ -174,6 +174,22 @@ test.each(['-1', '1.5', 'nan'])('invalid SSH recovery window %s prevents saving'
   expect(screen.getByText(/Recovery window must be a whole number/)).toBeInTheDocument();
 });
 
+test('the descriptor lookup timeout is saved as typed', async () => {
+  renderShallower(false);
+  fireEvent.change(await screen.findByLabelText('Descriptor lookup timeout (seconds)'), { target: { value: '8' } });
+  fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }));
+  await waitFor(() => expect(useAppContext().saveConfigData).toHaveBeenCalledWith(
+    expect.objectContaining({ UI: expect.objectContaining({ descriptor_lookup_timeout: '8' }) }),
+    expect.any(Array)));
+});
+
+test.each(['0', '61', 'slow'])('invalid descriptor lookup timeout %s prevents saving', async value => {
+  renderShallower(false);
+  fireEvent.change(await screen.findByLabelText('Descriptor lookup timeout (seconds)'), { target: { value } });
+  expect(screen.getByRole('button', { name: /Save Settings/i })).toBeDisabled();
+  expect(screen.getByText(/whole number of seconds from 1 to 60/)).toBeInTheDocument();
+});
+
 test('hides shallower settings when shallow Zarr is disabled', async () => {
   renderShallower(false);
   await screen.findByLabelText('Pull Images via sbatch');

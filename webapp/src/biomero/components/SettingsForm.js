@@ -141,6 +141,12 @@ const SettingsForm = () => {
   const getMaxBatchJobsError = () => {
     return validateMaxBatchJobs(settingsForm?.UI?.max_batch_jobs);
   };
+
+  const getDescriptorTimeoutError = () => {
+    const seconds = String(settingsForm?.UI?.descriptor_lookup_timeout ?? "").trim();
+    const valid = seconds === "" || (/^[0-9]+$/.test(seconds) && seconds >= 1 && seconds <= 60);
+    return valid ? null : "Use a whole number of seconds from 1 to 60, or leave blank for the default.";
+  };
   
   // Remote shallowing is off unless slurm-config.ini says otherwise, as in BIOMERO core.
   // These are the spellings core's ini parser accepts (configparser booleans).
@@ -155,7 +161,7 @@ const SettingsForm = () => {
     model.useZarrV3 && !getWorkflowInputRequirements(model, descriptorMetadata[index]).requiresZarr);
 
   const hasValidationErrors = () => {
-    return Object.keys(validateWorkflowRows(settingsForm?.WORKFLOWS)).length > 0 || invalidRecoveryWindow || invalidShallowWorkers || invalidZarrVersions.length > 0 || getMaxBatchJobsError() !== null || Object.keys(errors).length > 0 || Object.keys(modelErrors).length > 0;
+    return Object.keys(validateWorkflowRows(settingsForm?.WORKFLOWS)).length > 0 || invalidRecoveryWindow || invalidShallowWorkers || invalidZarrVersions.length > 0 || getMaxBatchJobsError() !== null || getDescriptorTimeoutError() !== null || Object.keys(errors).length > 0 || Object.keys(modelErrors).length > 0;
   };
 
   const validateModelFields = (models, scriptRepo, slurm) => {
@@ -1415,7 +1421,7 @@ const SettingsForm = () => {
         </CollapsibleSection>
       )}
 
-      <CollapsibleSection documentation={ADMIN_HELP.ui} title={<span className="inline-flex items-center gap-1">UI Settings <RuntimeIcon /></span>} errorCount={getMaxBatchJobsError() ? 1 : 0}>
+      <CollapsibleSection documentation={ADMIN_HELP.ui} title={<span className="inline-flex items-center gap-1">UI Settings <RuntimeIcon /></span>} errorCount={(getMaxBatchJobsError() ? 1 : 0) + (getDescriptorTimeoutError() ? 1 : 0)}>
         <div className="bp5-form-group">
           <div className="bp5-form-content">
             <div className="bp5-form-helper-text">
@@ -1505,6 +1511,26 @@ const SettingsForm = () => {
           {getMaxBatchJobsError() && (
             <div className="text-red-500 text-sm mt-1">
               {getMaxBatchJobsError()}
+            </div>
+          )}
+        </FormGroup>
+        <H6>Workflow Descriptor Lookup</H6>
+        <FormGroup
+          label="Descriptor lookup timeout (seconds)"
+          labelFor="UI.descriptor_lookup_timeout"
+          helperText="How long the web waits for a workflow descriptor from GitHub before using its cached copy (1-60). Default: 5. Not retried."
+          intent={getDescriptorTimeoutError() ? "danger" : "primary"}
+        >
+          <InputGroup
+            id="UI.descriptor_lookup_timeout"
+            placeholder="5"
+            value={settingsForm.UI?.descriptor_lookup_timeout || ""}
+            onChange={(e) => handleInputChange("UI.descriptor_lookup_timeout", e.target.value)}
+            intent={getDescriptorTimeoutError() ? "danger" : "none"}
+          />
+          {getDescriptorTimeoutError() && (
+            <div className="text-red-500 text-sm mt-1">
+              {getDescriptorTimeoutError()}
             </div>
           )}
         </FormGroup>

@@ -76,7 +76,7 @@ def validate_ini_sections(sections, *, complete=False):
 
         if section == "UI" and UI_DESCRIPTOR_LOOKUP_TIMEOUT in values:
             seconds = str(values[UI_DESCRIPTOR_LOOKUP_TIMEOUT]).strip()
-            if seconds and not (seconds.isdigit()
+            if seconds and not (re.fullmatch(r"[0-9]+", seconds)
                                 and 1 <= int(seconds) <= MAX_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS):
                 fields[f"UI.{UI_DESCRIPTOR_LOOKUP_TIMEOUT}"] = (
                     f"Use a whole number of seconds from 1 to {MAX_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS}, "

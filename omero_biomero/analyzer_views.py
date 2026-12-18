@@ -31,6 +31,8 @@ DEFAULT_MAX_BATCH_JOBS = 100
 SAFE_MAX_BATCH_JOBS = 10
 # Seconds the web waits for a descriptor from GitHub when [UI] does not set it.
 DEFAULT_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS = 5
+# Start of the biomero core messages that are safe and useful to show.
+SHOWN_DESCRIPTOR_ERRORS = ("No descriptor file found", "GitHub rate limit exceeded")
 
 
 def batch_job_limit() -> int:
@@ -91,10 +93,14 @@ def web_descriptor_lookup(sc: SlurmClient, workflow_or_url: str) -> dict:
         workflow_or_url, timeout=descriptor_lookup_timeout(), max_retries=0)
 
 
-def repository_key(repo_url: str) -> tuple:
-    """Return the lower-case (owner, repository) of a GitHub repository URL."""
-    owner, repository = urlsplit(repo_url).path.strip("/").split("/")[:2]
-    return owner.lower(), repository.lower()
+def repository_key(repo_url: str) -> tuple | None:
+    """Return the lower-case (owner, repository) of a GitHub repository URL.
+
+    Returns:
+        The pair, or None when the URL has no owner and repository.
+    """
+    parts = urlsplit(str(repo_url)).path.strip("/").split("/")
+    return (parts[0].lower(), parts[1].lower()) if len(parts) >= 2 else None
 
 
 def repo_lookup_refusal(conn, repo_url: str):
@@ -762,8 +768,9 @@ def get_workflow_metadata(request, conn=None, **kwargs):
         logger.error(
             f"Error fetching metadata for workflow {workflow_name or repo_url}: {str(e)}"
         )
-        # Descriptor problems (not found, rate limit) are safe and useful to show.
-        message = str(e) if isinstance(e, ValueError) else "Could not fetch the workflow descriptor"
+        # Only core's not-found and rate-limit messages are shown; other errors stay in the log.
+        message = (str(e) if str(e).startswith(SHOWN_DESCRIPTOR_ERRORS)
+                   else "Could not fetch the workflow descriptor")
         return JsonResponse({"error": message}, status=502)
 
 

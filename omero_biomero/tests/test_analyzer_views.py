@@ -1028,6 +1028,23 @@ class AnalyzerViewsTests(TestCase):
             resp = _raw("get_workflow_metadata")(request, conn=conn)
         self.assertEqual(resp["X-Cache"], "STALE")
 
+    def test_a_configured_repository_that_is_not_a_repository_url_is_skipped(self):
+        resp, _ = self._lookup(repo="https://github.com/org/wfA",
+                               slurm_model_repos={"bad": "", "wfA": "https://github.com/org/wfA"})
+        self.assertEqual(resp.status_code, 200)
+        resp, _ = self._lookup(repo="https://github.com/other/wfB",
+                               slurm_model_repos={"bad": ""})
+        self.assertEqual(resp.status_code, 403)
+
+    def test_other_value_errors_are_not_shown(self):
+        class Invalid(self._StubSlurmBase):
+            def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
+                raise ValueError("1 validation error for Descriptor input_value=secret")
+
+        resp, _ = self._lookup(repo="https://github.com/org/wfA", stub=Invalid)
+        self.assertEqual(resp.status_code, 502)
+        self.assertNotIn("input_value", resp.content.decode())
+
     def test_descriptor_not_found_text_is_passed_on(self):
         class NotFound(self._StubSlurmBase):
             def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):

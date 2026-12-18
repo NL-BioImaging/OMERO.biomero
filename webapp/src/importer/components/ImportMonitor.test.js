@@ -6,10 +6,12 @@ import React from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ImportMonitor from "./ImportMonitor";
-import { fetchImportHistory, fetchImportHistoryDetail } from "../../apiService";
+import { fetchImportHistory, fetchImportHistoryDetail, fetchImportHistoryLog } from "../../apiService";
 import { POLL_INTERVAL_MS } from "../../shared/usePolling";
 
-jest.mock("../../apiService", () => ({ fetchImportHistory: jest.fn(), fetchImportHistoryDetail: jest.fn() }));
+jest.mock("../../apiService", () => ({
+  fetchImportHistory: jest.fn(), fetchImportHistoryDetail: jest.fn(), fetchImportHistoryLog: jest.fn(),
+}));
 
 const UUID = "11111111-2222-3333-4444-555555555555";
 const order = (overrides = {}) => ({
@@ -25,6 +27,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   fetchImportHistory.mockReset();
   fetchImportHistoryDetail.mockReset();
+  fetchImportHistoryLog.mockReset();
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
 });
 afterEach(() => { jest.useRealTimers(); });
@@ -181,4 +184,27 @@ test("when the request for a changed filter fails, the old rows are not shown un
   expect(screen.queryByText("a.tif")).not.toBeInTheDocument();
   expect(screen.getByText(/Could not load the list/)).toBeInTheDocument();
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+test("the importer log of an import is offered to administrators only", async () => {
+  fetchImportHistory.mockResolvedValue(page([order({ stage: "Import Failed" })]));
+  fetchImportHistoryDetail.mockResolvedValue({
+    ...order({ stage: "Import Failed" }), failure: "Failed", stages: [], files: [], preprocessing: null,
+  });
+  fetchImportHistoryLog.mockResolvedValue({ available: true, files: [{ name: `cli.${UUID}.errs`, text: "converter said no", truncated: false }] });
+  const { unmount } = render(<ImportMonitor active isAdmin={false} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of import 11111111/ }));
+  await settle();
+  expect(screen.queryByRole("button", { name: "Importer log" })).not.toBeInTheDocument();
+  unmount();
+  render(<ImportMonitor active isAdmin />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of import 11111111/ }));
+  await settle();
+  expect(fetchImportHistoryLog).not.toHaveBeenCalled();
+  userEvent.click(screen.getByRole("button", { name: "Importer log" }));
+  await settle();
+  expect(fetchImportHistoryLog).toHaveBeenCalledWith(UUID, expect.any(AbortSignal));
+  expect(screen.getByText("converter said no")).toBeInTheDocument();
 });

@@ -10,6 +10,8 @@ urlpatterns = [
          name='workflow_history_list'),
     path('api/analyzer/history/<uuid:workflow_id>/', workflow_history.workflow_history_detail,
          name='workflow_history_detail'),
+    path('api/analyzer/history/<uuid:workflow_id>/log/', workflow_history.workflow_history_log,
+         name='workflow_history_log'),
     path('api/analyzer/stats/', workflow_history.workflow_history_stats,
          name='workflow_history_stats'),
     path('api/analyzer/jobs/', workflow_history.workflow_jobs_list,
@@ -18,6 +20,8 @@ urlpatterns = [
          name='import_history_list'),
     path('api/importer/history/<uuid:order_uuid>/', import_history.import_history_detail,
          name='import_history_detail'),
+    path('api/importer/history/<uuid:order_uuid>/log/', import_history.import_history_log,
+         name='import_history_log'),
     path("api/dashboard/<str:dashboard>/", biomero_views.refresh_dashboard,
          name="refresh_biomero_dashboard"),
     # Importer URLs

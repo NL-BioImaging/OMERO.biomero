@@ -1,6 +1,7 @@
 import json
 import os
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
@@ -417,3 +418,89 @@ def history_date_clause(column, filters, naive_utc=False):
     if filters.date_mode == "exclude":
         return or_(column < start, column >= end)
     return and_(column >= start, column < end)
+
+
+LOG_FILE_MAX_BYTES = 256 * 1024
+LOG_MAX_FILES = 20
+LOG_SCAN_MAX_BYTES = 5 * 1024 * 1024
+
+
+def log_folder(configured_path):
+    """Resolve a configured log folder, or None when the deployment provides none.
+
+    Args:
+        configured_path (str): The deployment's log folder setting, possibly empty.
+
+    Returns:
+        Optional[str]: The real path of the folder, or None when it is unset or unreadable.
+    """
+    if not configured_path:
+        logger.debug("No log folder is configured; log excerpts are not available")
+        return None
+    folder = os.path.realpath(configured_path)
+    if not (os.path.isdir(folder) and os.access(folder, os.R_OK | os.X_OK)):
+        logger.warning("The configured log folder cannot be read; log excerpts are not available")
+        return None
+    return folder
+
+
+def matching_log_files(folder, name_pattern):
+    """List the files in the log folder whose names match, as real paths inside the folder.
+
+    A name that resolves outside the folder (a link) is skipped, so a request can only read
+    what the configured folder itself holds.
+
+    Args:
+        folder (str): The resolved log folder from `log_folder`.
+        name_pattern (re.Pattern): Fixed pattern, built by the caller from a validated UUID.
+
+    Returns:
+        list: Up to LOG_MAX_FILES (name, real path) pairs, sorted by name.
+    """
+    found = []
+    for name in sorted(entry for entry in os.listdir(folder) if name_pattern.fullmatch(entry)):
+        path = os.path.realpath(os.path.join(folder, name))
+        if os.path.dirname(path) == folder and os.path.isfile(path):
+            found.append((name, path))
+        else:
+            logger.warning(f"Skipped log file {name!r}: it resolves outside the log folder")
+    return found[:LOG_MAX_FILES]
+
+
+def read_log_tail(path, max_bytes=LOG_FILE_MAX_BYTES):
+    """Read the last bytes of a log file as text.
+
+    Returns:
+        tuple: (text, truncated) where truncated says earlier content was left out.
+    """
+    with open(path, "rb") as log_file:
+        size = log_file.seek(0, os.SEEK_END)
+        log_file.seek(max(0, size - max_bytes))
+        return log_file.read(max_bytes).decode("utf-8", errors="replace"), size > max_bytes
+
+
+def log_lines_containing(paths, needle):
+    """Collect the lines containing the needle from the tail of log files, newest file first.
+
+    Scans at most LOG_SCAN_MAX_BYTES in total and returns at most LOG_FILE_MAX_BYTES of lines.
+
+    Args:
+        paths (list): Real paths, newest file first.
+        needle (str): The UUID the lines must contain.
+
+    Returns:
+        tuple: (text, truncated).
+    """
+    scan_budget, chunks, truncated = LOG_SCAN_MAX_BYTES, [], False
+    for path in paths:
+        text, cut = read_log_tail(path, scan_budget)
+        scan_budget -= min(os.path.getsize(path), scan_budget)
+        lines = [line for line in text.splitlines() if needle in line]
+        chunks.insert(0, "\n".join(lines))
+        truncated = truncated or cut
+        if scan_budget <= 0:
+            break
+    joined = "\n".join(chunk for chunk in chunks if chunk)
+    if len(joined) > LOG_FILE_MAX_BYTES:
+        joined, truncated = joined[-LOG_FILE_MAX_BYTES:], True
+    return joined, truncated

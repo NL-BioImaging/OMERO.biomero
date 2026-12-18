@@ -4,8 +4,9 @@
 
 import React, { useCallback, useState } from "react";
 import { Callout, H6, Spinner } from "@blueprintjs/core";
-import { fetchImportHistoryDetail } from "../../apiService";
+import { fetchImportHistoryDetail, fetchImportHistoryLog } from "../../apiService";
 import FailureSummary from "../../shared/components/FailureSummary";
+import LogExcerpt from "../../shared/components/LogExcerpt";
 import { objectUrl, startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
 import usePolling from "../../shared/usePolling";
 import { importFailureHint } from "../importFailureHints";
@@ -14,7 +15,7 @@ import { ImportStageTag, isFinalStage } from "./ImportStageTag";
 const ORIGIN_LABELS = { import: "Import tab", upload: "Upload tab", workflow: "Workflow results" };
 
 /** One import order: stage timeline, every file with its link, and what went wrong if it failed. */
-export default function ImportDetail({ uuid }) {
+export default function ImportDetail({ uuid, isAdmin }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
   const load = useCallback(async signal => {
@@ -28,6 +29,7 @@ export default function ImportDetail({ uuid }) {
     }
   }, [uuid]);
   usePolling(load, !(detail && isFinalStage(detail.stage)));
+  const loadLog = useCallback(signal => fetchImportHistoryLog(uuid, signal), [uuid]);
   if (error && !detail) return <Callout intent="danger" icon="error">{error}</Callout>;
   if (!detail) return <Spinner size={24} aria-label="Loading import" />;
   const destinationLink = detail.destination && objectUrl(detail.destination.type, detail.destination.id);
@@ -70,6 +72,7 @@ export default function ImportDetail({ uuid }) {
         {detail.file_count > detail.files.length && <p className="text-xs bp5-text-muted">
           and {detail.file_count - detail.files.length} more files.</p>}
       </section>
+      {isAdmin && <LogExcerpt load={loadLog} title="Importer log" />}
     </div>
   );
 }

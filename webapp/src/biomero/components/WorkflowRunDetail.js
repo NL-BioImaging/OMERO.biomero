@@ -4,8 +4,9 @@
 
 import React, { useCallback, useRef, useState } from "react";
 import { Button, Callout, H6, HTMLTable, Icon, Spinner, Tag } from "@blueprintjs/core";
-import { fetchWorkflowHistoryDetail } from "../../apiService";
+import { fetchWorkflowHistoryDetail, fetchWorkflowHistoryLog } from "../../apiService";
 import FailureSummary from "../../shared/components/FailureSummary";
+import LogExcerpt from "../../shared/components/LogExcerpt";
 import { durationLabel, originalFileUrl, startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
 import usePolling, { useNow } from "../../shared/usePolling";
 import { GPU_INPUT_ID } from "./ComputeResourceChoice";
@@ -50,7 +51,7 @@ function StepsTable({ steps }) {
 }
 
 /** One run: phase stepper, steps with their Slurm jobs, results and, when it failed, what to do. */
-export default function WorkflowRunDetail({ id, onReuse }) {
+export default function WorkflowRunDetail({ id, isAdmin, onReuse }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
   const full = useRef(false);
@@ -71,6 +72,7 @@ export default function WorkflowRunDetail({ id, onReuse }) {
       if (!signal.aborted) setError("Could not load this run. Check your connection and OMERO login.");
     }
   }, [id]);
+  const loadLog = useCallback(signal => fetchWorkflowHistoryLog(id, signal), [id]);
   const running = !(detail && FINAL_STATUSES.includes(detail.status));
   usePolling(load, running);
   const now = useNow(running);
@@ -99,11 +101,19 @@ export default function WorkflowRunDetail({ id, onReuse }) {
       <section aria-label="Steps"><H6 className="m-0 mb-1">Steps</H6>
         {detail.steps.length ? <StepsTable steps={detail.steps} /> : <p className="text-xs bp5-text-muted">No steps recorded yet.</p>}
       </section>
-      {detail.logs.length > 0 && <section aria-label="Logs"><H6 className="m-0 mb-1">Slurm job logs</H6>
-        <ul className="list-none p-0 m-0 text-sm">{detail.logs.map(log => <li key={log.file_id}>
-          <a href={originalFileUrl(log.file_id)} target="_blank" rel="noopener noreferrer"><Icon icon="document" size={12} /> {log.name}</a>
-        </li>)}</ul>
+      {(detail.logs.length > 0 || detail.script_output?.length > 0) && <section aria-label="Logs"><H6 className="m-0 mb-1">Logs</H6>
+        <ul className="list-none p-0 m-0 text-sm">
+          {detail.logs.map(log => <li key={log.file_id}>
+            <a href={originalFileUrl(log.file_id)} target="_blank" rel="noopener noreferrer"><Icon icon="document" size={12} /> {log.name}</a>
+            <span className="bp5-text-muted"> Slurm job log</span>
+          </li>)}
+          {(detail.script_output || []).map(file => <li key={file.file_id}>
+            <a href={originalFileUrl(file.file_id)} target="_blank" rel="noopener noreferrer"><Icon icon="document" size={12} /> {file.name}</a>
+            <span className="bp5-text-muted"> output of the script that started the run</span>
+          </li>)}
+        </ul>
       </section>}
+      {isAdmin && <LogExcerpt load={loadLog} title="Worker log" />}
       {(detail.form.IDs.length > 0 || detail.outputs?.length > 0) && <RunDataTabs detail={detail} />}
       <div className="flex flex-wrap gap-2">
         {detail.status === "DONE" && <Button icon="search" onClick={() => window.open(workflowSearchUrl(detail.workflow_id), "_blank", "noopener")}>

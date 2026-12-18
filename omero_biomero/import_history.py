@@ -5,6 +5,7 @@
 import json
 import logging
 import os
+import re
 from typing import Optional
 
 from biomero_importer.utils.ingest_tracker import (
@@ -18,8 +19,11 @@ from omeroweb.webclient.decorators import login_required
 from sqlalchemy import func, or_, select
 
 from .importer_views import initialize_biomero_importer
-from .settings import UPLOADER_DESTINATION_DIR
-from .utils import HistoryParameterError, history_date_clause, parse_history_filters
+from .settings import IMPORTER_LOGS_PATH, UPLOADER_DESTINATION_DIR
+from .utils import (
+    HistoryParameterError, history_date_clause, log_folder, log_lines_containing, matching_log_files,
+    parse_history_filters, read_log_tail,
+)
 from .workflow_history import _utc_timestamp
 
 logger = logging.getLogger(__name__)
@@ -38,6 +42,9 @@ LINKABLE_DESTINATIONS = ("project", "dataset", "screen")
 MAX_DETAIL_FILES = 500
 MAX_LINKED_OBJECTS = 1000
 IMPORT_ANNOTATION_NAMESPACE = "biomero.import"
+# The importer writes cli.<uuid>[_<n>][_attempt<k>].logs and .errs per order, and one app.logs for all.
+IMPORT_ORDER_LOG_NAME = r"cli\.{uuid}(_\d+)?(_attempt\d+)?\.(logs|errs)"
+IMPORT_APP_LOG_NAME = "app.logs"
 
 
 def _tracking_engine():
@@ -222,3 +229,44 @@ def _preprocessing_container(row):
     table = Preprocessing.__table__
     with _tracking_engine().connect() as db:
         return db.execute(select(table.c.container).where(table.c.id == preprocessing_id)).scalar_one_or_none()
+
+
+def _import_log_excerpt(order_uuid, configured_path=None):
+    """The order's own log files and the lines about it in the importer's app log.
+
+    Args:
+        order_uuid (str): UUID of an order that exists in the tracking database.
+        configured_path (str): The importer log folder; defaults to the deployment setting.
+
+    Returns:
+        Optional[list]: Files as name, text and truncated, or None when no log folder is available.
+    """
+    folder = log_folder(IMPORTER_LOGS_PATH if configured_path is None else configured_path)
+    if folder is None:
+        return None
+    files = []
+    for name, path in matching_log_files(folder, re.compile(IMPORT_ORDER_LOG_NAME.format(uuid=re.escape(order_uuid)))):
+        text, truncated = read_log_tail(path)
+        files.append({"name": name, "text": text, "truncated": truncated})
+    for name, path in matching_log_files(folder, re.compile(re.escape(IMPORT_APP_LOG_NAME))):
+        text, truncated = log_lines_containing([path], order_uuid)
+        files.append({"name": name, "text": text, "truncated": truncated})
+    logger.debug(f"Read {len(files)} importer log files for import order {order_uuid}")
+    return files
+
+
+@login_required()
+@require_GET
+def import_history_log(request, order_uuid, conn=None, **kwargs):
+    """A bounded plain-text excerpt of the importer's logs for one order; administrators only."""
+    if not conn.isAdmin():
+        logger.warning("Refused the import log excerpt for a member")
+        return JsonResponse({"error": "Only administrators can read logs."}, status=403)
+    try:
+        if _visible_order(conn, str(order_uuid)) is None:
+            return JsonResponse({"error": "Import not found."}, status=404)
+        files = _import_log_excerpt(str(order_uuid))
+        return JsonResponse({"available": files is not None, "files": files or []})
+    except Exception:
+        logger.exception("Could not read the importer logs")
+        return JsonResponse({"error": "Logs are unavailable."}, status=503)

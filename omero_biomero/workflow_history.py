@@ -18,7 +18,11 @@ from eventsourcing.application import AggregateNotFoundError
 from omeroweb.webclient.decorators import login_required
 from sqlalchemy import select, or_, cast, String, func, extract
 
-from .utils import HistoryParameterError, history_date_clause, parse_history_filters
+from .settings import WORKER_LOGS_PATH
+from .utils import (
+    HistoryParameterError, LOG_FILE_MAX_BYTES, history_date_clause, log_folder, log_lines_containing,
+    matching_log_files, parse_history_filters, read_log_tail,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +34,11 @@ WORKFLOW_STATUS_FILTERS = {'all': None, 'active': 'active', 'done': (wfs.DONE,),
 # The result import attaches each Slurm job log under NSCREATED + this suffix.
 SLURM_LOG_NAMESPACE_SUFFIX = '/SLURM/SLURM_GET_RESULTS'
 SLURM_LOG_LIMIT = 20
+# The worker logs every run on its logger biomero.detached.<workflow UUID>; the file rotates to biomero.log.<n>.
+WORKER_LOG_NAME = re.compile(r'biomero\.log(\.\d+)?')
+# The launcher script's output that OMERO keeps with its script job (see _script_output).
+SCRIPT_OUTPUT_NAMES = ('stdout', 'stderr')
+SCRIPT_JOB_SLACK_MS = 120 * 1000
 # Rows the statistics return: the most used workflow versions, and the latest days.
 STATS_ROWS = 20
 STATS_DAYS = 90
@@ -468,6 +477,50 @@ def _slurm_logs(conn, workflow_id):
             if not (row[1].val.startswith('metadata_') and row[1].val.endswith('.csv'))]
 
 
+def _script_output(conn, run):
+    """The launcher script's stdout and stderr that OMERO keeps with its script job.
+
+    A detached run only starts in that job, so the output is brief, but it holds the validation
+    and queueing messages. The job is found by owner and time, then confirmed by the run's ID in its
+    output, so the user only gets a link to the job that started this run.
+    """
+    from omero.rtypes import rtime
+    from omero.sys import ParametersI
+    created_ms = int(run.created_on.timestamp() * 1000)
+    params = ParametersI()
+    params.addLong('owner', run.user)
+    params.add('start', rtime(created_ms - SCRIPT_JOB_SLACK_MS))
+    params.add('end', rtime(created_ms + SCRIPT_JOB_SLACK_MS))
+    params.page(0, SLURM_LOG_LIMIT)
+    try:
+        rows = conn.getQueryService().projection(
+            'SELECT job.id, file.id, file.name FROM Job job JOIN job.originalFileLinks link JOIN link.child file '
+            'WHERE job.details.owner.id = :owner AND job.started <= :end AND job.finished >= :start '
+            "AND file.name IN ('stdout', 'stderr') ORDER BY job.started DESC, file.name DESC",
+            params, conn.SERVICE_OPTS)
+        files_by_job = {}
+        for job_id, file_id, name in ((row[0].val, row[1].val, row[2].val) for row in rows):
+            files_by_job.setdefault(job_id, []).append({'file_id': file_id, 'name': name})
+        for files in files_by_job.values():
+            stdout = next((item for item in files if item['name'] == 'stdout'), None)
+            if stdout and str(run.id) in _stored_file_tail(conn, stdout['file_id']):
+                return files
+    except Exception:
+        logger.exception('Could not look up the script output of a run')
+    return []
+
+
+def _stored_file_tail(conn, file_id):
+    """The last bytes of a file stored in OMERO, read with the user's own session."""
+    store = conn.createRawFileStore()
+    try:
+        store.setFileId(file_id, conn.SERVICE_OPTS)
+        size = store.size()
+        return store.read(max(0, size - LOG_FILE_MAX_BYTES), min(size, LOG_FILE_MAX_BYTES)).decode('utf-8', errors='replace')
+    finally:
+        store.close()
+
+
 @login_required()
 @require_GET
 def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
@@ -511,6 +564,7 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
                 return JsonResponse({key: config[key] for key in (
                     'workflow_id', 'status', 'ended', 'error', 'steps', 'phases', 'phase', 'failed_phase')})
             config['logs'] = _slurm_logs(conn, run.id)
+            config['script_output'] = _script_output(conn, run)
             try:
                 config['inputs'] = _inputs(conn, config) if config['form']['IDs'] else []
                 config['inputs_available'] = len(config['inputs']) == len(config['form']['IDs'])
@@ -709,3 +763,34 @@ def workflow_jobs_list(request, conn=None, **kwargs):
     except Exception:
         logger.exception('Could not list Slurm jobs')
         return JsonResponse({'error': 'Slurm jobs are unavailable.'}, status=503)
+
+
+def _worker_log_excerpt(workflow_id, configured_path=None):
+    """The worker's log lines about one run, newest file first, or None when no log folder is available."""
+    folder = log_folder(WORKER_LOGS_PATH if configured_path is None else configured_path)
+    if folder is None:
+        return None
+    files = matching_log_files(folder, WORKER_LOG_NAME)
+    files.sort(key=lambda item: int(item[0].rpartition('.')[2]) if item[0].rpartition('.')[2].isdigit() else 0)
+    text, truncated = log_lines_containing([path for _, path in files], workflow_id)
+    logger.debug(f'Read the worker log lines of workflow {workflow_id} from {len(files)} files')
+    return [{'name': 'biomero.log', 'text': text, 'truncated': truncated}]
+
+
+@login_required()
+@require_GET
+def workflow_history_log(request, workflow_id, conn=None, **kwargs):
+    """A bounded plain-text excerpt of the worker log for one run; administrators only."""
+    if not conn.isAdmin():
+        logger.warning('Refused the workflow log excerpt for a member')
+        return JsonResponse({'error': 'Only administrators can read logs.'}, status=403)
+    try:
+        with history_tracker() as tracker:
+            tracker.repository.get(UUID(str(workflow_id)))
+        files = _worker_log_excerpt(str(workflow_id))
+        return JsonResponse({'available': files is not None, 'files': files or []})
+    except AggregateNotFoundError:
+        return JsonResponse({'error': 'Run not found.'}, status=404)
+    except Exception:
+        logger.exception('Could not read the worker log')
+        return JsonResponse({'error': 'Logs are unavailable.'}, status=503)

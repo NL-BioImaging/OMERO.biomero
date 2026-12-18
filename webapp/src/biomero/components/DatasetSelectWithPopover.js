@@ -30,9 +30,21 @@ const DatasetSelectWithPopover = ({
   onClear = null, // optional: called when user clicks the clear-all X button
   selectionHint = "", // optional: short instruction shown above the tree
   selectContainerOfImage = false, // optional: clicking an image selects its dataset/plate
+  confirmedItems = undefined, // optional: [{ index, data }] already confirmed; shown selected on reopen
 }) => {
   const { state, updateState, toaster, loadOmeroTreeData, apiLoading } = useAppContext();
   const [isPopoverOpen, setPopoverOpen] = useState(false);
+
+  // The shared tree selection is cleared on confirm so it does not leak into
+  // other trees; reopening restores what this picker has confirmed.
+  const handlePopoverInteraction = (nextOpen) => {
+    if (nextOpen && !isPopoverOpen && confirmedItems) {
+      updateState({
+        omeroFileTreeSelection: confirmedItems.filter((item) => item?.index).map((item) => item.index),
+      });
+    }
+    setPopoverOpen(nextOpen);
+  };
   const getCategoryFromId = (id) => {
     if (!id) return undefined;
     if (id.startsWith("project-")) return "projects";
@@ -221,8 +233,12 @@ const DatasetSelectWithPopover = ({
   const hasValidItems = state.omeroFileTreeSelection.some(
     (id) => !isDisallowed(id, state.omeroFileTreeData?.[id])
   );
+  // A confirmed container can be missing from the tree after a refresh.
   const selectedNames = state.omeroFileTreeSelection.map(
-    (id) => state.omeroFileTreeData?.[id]?.data || id
+    (id) =>
+      state.omeroFileTreeData?.[id]?.data ||
+      (confirmedItems || []).find((item) => item?.index === id)?.data ||
+      id
   );
 
   const [refreshKey, setRefreshKey] = useState(0);
@@ -263,7 +279,7 @@ const DatasetSelectWithPopover = ({
           <Popover
             interactionKind={PopoverInteractionKind.CLICK}
             isOpen={isPopoverOpen}
-            onInteraction={(state) => setPopoverOpen(state)}
+            onInteraction={handlePopoverInteraction}
             content={
               <div className="flex flex-col h-[60vh]">
                 {selectionHint && (

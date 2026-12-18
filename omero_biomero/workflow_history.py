@@ -21,7 +21,7 @@ from sqlalchemy import select, or_, cast, String, func, extract
 from .settings import WORKER_LOGS_PATH
 from .utils import (
     HistoryParameterError, LOG_FILE_MAX_BYTES, history_date_clause, log_folder, log_lines_containing,
-    matching_log_files, parse_history_filters, read_log_tail,
+    matching_log_files, parse_history_filters,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ SLURM_LOG_LIMIT = 20
 # The worker logs every run on its logger biomero.detached.<workflow UUID>; the file rotates to biomero.log.<n>.
 WORKER_LOG_NAME = re.compile(r'biomero\.log(\.\d+)?')
 # The launcher script's output that OMERO keeps with its script job (see _script_output).
-SCRIPT_OUTPUT_NAMES = ('stdout', 'stderr')
+SCRIPT_STDOUT, SCRIPT_STDERR = 'stdout', 'stderr'
 SCRIPT_JOB_SLACK_MS = 120 * 1000
 # Rows the statistics return: the most used workflow versions, and the latest days.
 STATS_ROWS = 20
@@ -491,18 +491,20 @@ def _script_output(conn, run):
     params.addLong('owner', run.user)
     params.add('start', rtime(created_ms - SCRIPT_JOB_SLACK_MS))
     params.add('end', rtime(created_ms + SCRIPT_JOB_SLACK_MS))
+    params.addString('stdout', SCRIPT_STDOUT)
+    params.addString('stderr', SCRIPT_STDERR)
     params.page(0, SLURM_LOG_LIMIT)
     try:
         rows = conn.getQueryService().projection(
             'SELECT job.id, file.id, file.name FROM Job job JOIN job.originalFileLinks link JOIN link.child file '
             'WHERE job.details.owner.id = :owner AND job.started <= :end AND job.finished >= :start '
-            "AND file.name IN ('stdout', 'stderr') ORDER BY job.started DESC, file.name DESC",
+            'AND file.name IN (:stdout, :stderr) ORDER BY job.started DESC, file.name DESC',
             params, conn.SERVICE_OPTS)
         files_by_job = {}
         for job_id, file_id, name in ((row[0].val, row[1].val, row[2].val) for row in rows):
             files_by_job.setdefault(job_id, []).append({'file_id': file_id, 'name': name})
         for files in files_by_job.values():
-            stdout = next((item for item in files if item['name'] == 'stdout'), None)
+            stdout = next((item for item in files if item['name'] == SCRIPT_STDOUT), None)
             if stdout and str(run.id) in _stored_file_tail(conn, stdout['file_id']):
                 return files
     except Exception:
@@ -516,7 +518,8 @@ def _stored_file_tail(conn, file_id):
     try:
         store.setFileId(file_id, conn.SERVICE_OPTS)
         size = store.size()
-        return store.read(max(0, size - LOG_FILE_MAX_BYTES), min(size, LOG_FILE_MAX_BYTES)).decode('utf-8', errors='replace')
+        tail = store.read(max(0, size - LOG_FILE_MAX_BYTES), min(size, LOG_FILE_MAX_BYTES))
+        return tail.decode('utf-8', errors='replace')
     finally:
         store.close()
 
@@ -765,13 +768,12 @@ def workflow_jobs_list(request, conn=None, **kwargs):
         return JsonResponse({'error': 'Slurm jobs are unavailable.'}, status=503)
 
 
-def _worker_log_excerpt(workflow_id, configured_path=None):
+def _worker_log_excerpt(workflow_id):
     """The worker's log lines about one run, newest file first, or None when no log folder is available."""
-    folder = log_folder(WORKER_LOGS_PATH if configured_path is None else configured_path)
+    folder = log_folder(WORKER_LOGS_PATH)
     if folder is None:
         return None
     files = matching_log_files(folder, WORKER_LOG_NAME)
-    files.sort(key=lambda item: int(item[0].rpartition('.')[2]) if item[0].rpartition('.')[2].isdigit() else 0)
     text, truncated = log_lines_containing([path for _, path in files], workflow_id)
     logger.debug(f'Read the worker log lines of workflow {workflow_id} from {len(files)} files')
     return [{'name': 'biomero.log', 'text': text, 'truncated': truncated}]

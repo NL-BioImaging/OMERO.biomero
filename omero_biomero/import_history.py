@@ -231,21 +231,21 @@ def _preprocessing_container(row):
         return db.execute(select(table.c.container).where(table.c.id == preprocessing_id)).scalar_one_or_none()
 
 
-def _import_log_excerpt(order_uuid, configured_path=None):
+def _import_log_excerpt(order_uuid):
     """The order's own log files and the lines about it in the importer's app log.
 
     Args:
         order_uuid (str): UUID of an order that exists in the tracking database.
-        configured_path (str): The importer log folder; defaults to the deployment setting.
 
     Returns:
         Optional[list]: Files as name, text and truncated, or None when no log folder is available.
     """
-    folder = log_folder(IMPORTER_LOGS_PATH if configured_path is None else configured_path)
+    folder = log_folder(IMPORTER_LOGS_PATH)
     if folder is None:
         return None
     files = []
-    for name, path in matching_log_files(folder, re.compile(IMPORT_ORDER_LOG_NAME.format(uuid=re.escape(order_uuid)))):
+    order_log_name = re.compile(IMPORT_ORDER_LOG_NAME.format(uuid=re.escape(order_uuid)))
+    for name, path in matching_log_files(folder, order_log_name):
         text, truncated = read_log_tail(path)
         files.append({"name": name, "text": text, "truncated": truncated})
     for name, path in matching_log_files(folder, re.compile(re.escape(IMPORT_APP_LOG_NAME))):

@@ -455,10 +455,14 @@ def matching_log_files(folder, name_pattern):
         name_pattern (re.Pattern): Fixed pattern, built by the caller from a validated UUID.
 
     Returns:
-        list: Up to LOG_MAX_FILES (name, real path) pairs, sorted by name.
+        list: Up to LOG_MAX_FILES (name, real path) pairs, in natural name order (biomero.log.2 before biomero.log.10).
     """
     found = []
-    for name in sorted(entry for entry in os.listdir(folder) if name_pattern.fullmatch(entry)):
+
+    def natural_order(name):
+        return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
+
+    for name in sorted((entry for entry in os.listdir(folder) if name_pattern.fullmatch(entry)), key=natural_order):
         path = os.path.realpath(os.path.join(folder, name))
         if os.path.dirname(path) == folder and os.path.isfile(path):
             found.append((name, path))

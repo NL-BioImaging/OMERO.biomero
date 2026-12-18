@@ -134,6 +134,8 @@ class WorkflowLogTests(LogFolderCase):
     def setUp(self):
         super().setUp()
         self.run_id = uuid4()
+        for number in range(3, 23):
+            self.write(f"biomero.log.{number}", "")
         self.write("biomero.log.10", f"{self.run_id} oldest\n")
         self.write("biomero.log.2", f"{self.run_id} older\n")
         self.write("biomero.log", f"{self.run_id} newest\nbiomero.detached.{uuid4()} someone else\n")
@@ -157,7 +159,7 @@ class WorkflowLogTests(LogFolderCase):
     def test_unset_folder_says_logs_are_unavailable(self):
         self.assertEqual(self.call(folder=""), (200, {"available": False, "files": []}))
 
-    def test_lines_of_the_run_come_in_time_order_across_rotated_files(self):
+    def test_lines_of_the_run_come_in_time_order_across_rotated_files_by_number(self):
         status, data = self.call()
         self.assertEqual(status, 200)
         self.assertEqual(data["files"][0]["text"], f"{self.run_id} oldest\n{self.run_id} older\n{self.run_id} newest")
@@ -172,21 +174,33 @@ class ScriptOutputTests(SimpleTestCase):
     """The launcher script's stdout and stderr, linked only when the run's ID is in the output."""
 
     def setUp(self):
-        self.run = SimpleNamespace(id=uuid4(), user=7, created_on=datetime.datetime(2026, 12, 18, 23, tzinfo=datetime.timezone.utc))
+        created_on = datetime.datetime(2026, 12, 18, 23, tzinfo=datetime.timezone.utc)
+        self.run = SimpleNamespace(id=uuid4(), user=7, created_on=created_on)
 
-    def conn(self, output_of_first_job, rows=None):
-        row = lambda *values: [SimpleNamespace(val=value) for value in values]
+    def conn(self, stdout_of_first_job, rows=None):
+        """A session whose first job holds files 11 (stdout) and 12 (stderr); only file 11 has content."""
+        def row(*values):
+            return [SimpleNamespace(val=value) for value in values]
+        contents = {11: stdout_of_first_job, 12: "", 21: "unrelated"}
+        opened = {}
         conn = MagicMock()
         conn.getQueryService.return_value.projection.return_value = rows if rows is not None else [
             row(1, 11, "stdout"), row(1, 12, "stderr"), row(2, 21, "stdout")]
         store = conn.createRawFileStore.return_value
-        store.size.side_effect = lambda: len(output_of_first_job)
-        store.read.side_effect = lambda offset, size: output_of_first_job.encode()[offset:offset + size]
+        store.setFileId.side_effect = lambda file_id, options: opened.update(current=file_id)
+        store.size.side_effect = lambda: len(contents[opened["current"]])
+        store.read.side_effect = lambda offset, size: contents[opened["current"]].encode()[offset:offset + size]
         return conn
 
     def test_job_with_the_runs_id_in_its_output_is_linked(self):
         files = workflow_history._script_output(self.conn(f"Queued detached workflow {self.run.id}"), self.run)
         self.assertEqual(files, [{"file_id": 11, "name": "stdout"}, {"file_id": 12, "name": "stderr"}])
+
+    def test_the_run_id_is_looked_for_in_stdout_only(self):
+        conn = self.conn("")
+        conn.getQueryService.return_value.projection.return_value = [
+            [SimpleNamespace(val=value) for value in (1, 12, "stderr")]]
+        self.assertEqual(workflow_history._script_output(conn, self.run), [])
 
     def test_job_of_another_run_is_not_linked(self):
         self.assertEqual(workflow_history._script_output(self.conn("Queued detached workflow " + str(uuid4())), self.run), [])
@@ -197,6 +211,10 @@ class ScriptOutputTests(SimpleTestCase):
         query, params, _ = conn.getQueryService.return_value.projection.call_args.args
         self.assertIn("job.details.owner.id = :owner", query)
         self.assertEqual(params.map["owner"].val, 7)
+        created_ms = int(self.run.created_on.timestamp() * 1000)
+        slack = workflow_history.SCRIPT_JOB_SLACK_MS
+        self.assertEqual((params.map["start"].val, params.map["end"].val), (created_ms - slack, created_ms + slack))
+        self.assertEqual((params.map["stdout"].val, params.map["stderr"].val), ("stdout", "stderr"))
 
     def test_unreadable_output_gives_no_link(self):
         conn = self.conn("")

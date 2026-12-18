@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import WorkflowForm from './WorkflowForm';
 import { useAppContext } from '../../AppContext';
@@ -65,6 +65,25 @@ describe('version parameter notice', () => {
     expect(fetchWorkflowMetadataCached).toHaveBeenCalledTimes(1);
   });
 
+  test('removes the notice and skips the lookup when going back to the configured version', async () => {
+    fetchWorkflowMetadataCached.mockResolvedValue({ inputs: [configuredInputs[1]] });
+    renderForm();
+    await selectVersion('v0.6.2');
+    expect(await screen.findByText(/Removed: Old flag\./)).toBeInTheDocument();
+    await selectVersion('v0.5.0');
+    expect(screen.queryByText(/Removed: Old flag/)).not.toBeInTheDocument();
+    expect(fetchWorkflowMetadataCached).toHaveBeenCalledTimes(1);
+  });
+
+  test('treats an answer without inputs as a failed check, not as removed parameters', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    fetchWorkflowMetadataCached.mockResolvedValue({});
+    renderForm();
+    await selectVersion('v0.6.2');
+    expect(await screen.findByText(/could not be compared/)).toBeInTheDocument();
+    expect(screen.queryByText(/Removed/)).not.toBeInTheDocument();
+  });
+
   test('says so when the other version cannot be checked and keeps the form usable', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     fetchWorkflowMetadataCached.mockRejectedValue(new Error('offline'));
@@ -83,9 +102,9 @@ describe('version parameter notice', () => {
     await selectVersion('v0.6.2');
     await selectVersion('v0.7.0');
     expect(await screen.findByText(/v0\.7\.0 has other parameters.*Removed: Keep\./)).toBeInTheDocument();
-    answerFirst({ inputs: [] });
-    await waitFor(() => expect(screen.queryByText(/v0\.6\.2 has other/)).not.toBeInTheDocument());
+    await act(async () => answerFirst({ inputs: [] }));
     expect(screen.getByText(/Removed: Keep\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Old flag, Keep/)).not.toBeInTheDocument();
   });
 
   test('warns when a previous run set another version', async () => {

@@ -143,10 +143,16 @@ const WorkflowForm = () => {
     let current = true;
     setVersionCheck({ status: "loading" });
     fetchWorkflowMetadataCached(selectedVersionUrl)
-      .then((selectedMetadata) => current && setVersionCheck({
-        status: "done",
-        changes: compareDescriptorInputs(workflowMetadata.inputs, selectedMetadata?.inputs),
-      }))
+      .then((selectedMetadata) => {
+        // An answer without inputs is not a descriptor; comparing it would report every parameter as removed.
+        if (!Array.isArray(selectedMetadata?.inputs)) throw new Error("Descriptor without inputs");
+        if (current) {
+          setVersionCheck({
+            status: "done",
+            changes: compareDescriptorInputs(workflowMetadata.inputs, selectedMetadata.inputs),
+          });
+        }
+      })
       .catch((error) => {
         console.warn(`Could not compare parameters of ${selectedVersion}`, error);
         if (current) setVersionCheck({ status: "failed" });

@@ -3,7 +3,7 @@
 // LICENSE file in the repository root.
 
 import React, { useCallback, useState } from "react";
-import { Callout, Spinner } from "@blueprintjs/core";
+import { Callout, H6, Spinner } from "@blueprintjs/core";
 import { fetchImportHistoryDetail } from "../../apiService";
 import FailureSummary from "../../shared/components/FailureSummary";
 import { objectUrl, startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
@@ -41,15 +41,15 @@ export default function ImportDetail({ uuid }) {
       </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm m-0">
         <dt className="bp5-text-muted">Origin</dt><dd className="m-0">{ORIGIN_LABELS[detail.origin] || detail.origin}</dd>
-        <dt className="bp5-text-muted">Destination</dt>
+        <dt className="bp5-text-muted whitespace-nowrap">Destination</dt>
         <dd className="m-0">{destinationLink ? <a href={destinationLink} target="_blank" rel="noopener noreferrer">
           {detail.destination_type} {detail.destination_id}</a> : `${detail.destination_type} ${detail.destination_id}`}</dd>
-        <dt className="bp5-text-muted">User and group</dt><dd className="m-0">{detail.user_name} in {detail.group_name}</dd>
+        <dt className="bp5-text-muted whitespace-nowrap">User and group</dt><dd className="m-0">{detail.user_name} in {detail.group_name}</dd>
         {detail.preprocessing && <><dt className="bp5-text-muted">Preprocessing</dt><dd className="m-0 break-all">{detail.preprocessing}</dd></>}
       </dl>
       {detail.failure && <FailureSummary hint={importFailureHint(detail.failure)} details={detail.failure} />}
       <section aria-label="Stages">
-        <strong>Stages</strong>
+        <H6 className="m-0 mb-1">Stages</H6>
         <ol className="list-none p-0 m-0 mt-1 flex flex-col gap-1">
           {detail.stages.map((step, index) => <li key={`${step.stage}-${index}`} className="flex items-center gap-2 text-sm">
             <ImportStageTag stage={step.stage} minimal /><span className="bp5-text-muted">{startedLabel(step.timestamp)}</span>
@@ -57,7 +57,7 @@ export default function ImportDetail({ uuid }) {
         </ol>
       </section>
       <section aria-label="Files">
-        <strong>Files ({detail.file_count})</strong>
+        <H6 className="m-0 mb-1">Files ({detail.file_count})</H6>
         <ul className="list-none p-0 m-0 mt-1 max-h-96 overflow-auto">
           {detail.files.map((file, index) => {
             const link = file.target ? objectUrl(file.target.type, file.target.id) : null;

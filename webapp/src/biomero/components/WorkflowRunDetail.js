@@ -3,7 +3,7 @@
 // LICENSE file in the repository root.
 
 import React, { useCallback, useRef, useState } from "react";
-import { Button, Callout, HTMLTable, Icon, Spinner, Tag } from "@blueprintjs/core";
+import { Button, Callout, H6, HTMLTable, Icon, Spinner, Tag } from "@blueprintjs/core";
 import { fetchWorkflowHistoryDetail } from "../../apiService";
 import FailureSummary from "../../shared/components/FailureSummary";
 import { durationLabel, originalFileUrl, startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
@@ -36,17 +36,17 @@ function PhaseStepper({ detail }) {
 }
 
 function StepsTable({ steps }) {
-  return <HTMLTable compact striped className="w-full text-xs">
+  return <div className="overflow-x-auto"><HTMLTable compact striped className="w-full text-xs">
     <thead><tr><th>Step</th><th>Status</th><th>Started</th><th>Duration</th><th>Slurm job</th></tr></thead>
     <tbody>{steps.map(step => <tr key={step.task_id}>
-      <td className="break-all">{step.name} {step.version}</td>
+      <td className="whitespace-nowrap">{step.name} {step.version}</td>
       <td><Tag minimal intent={statusIntent(step.status)}>{step.status}</Tag></td>
       <td>{step.started ? startedLabel(step.started) : "-"}</td>
       <td>{durationLabel(step.started, step.ended) || "-"}</td>
       <td>{step.jobs.length ? step.jobs.map(job => <div key={job.slurm_job_id}>
         <span className="font-mono">{job.slurm_job_id}</span> {job.state} {job.progress}</div>) : "-"}</td>
     </tr>)}</tbody>
-  </HTMLTable>;
+  </HTMLTable></div>;
 }
 
 /** One run: phase stepper, steps with their Slurm jobs, results and, when it failed, what to do. */
@@ -93,14 +93,14 @@ export default function WorkflowRunDetail({ id, onReuse }) {
         {usesGpu !== undefined && ` · ${usesGpu ? "GPU" : "CPU"}`}
       </div>
       <PhaseStepper detail={detail} />
-      {detail.status === "FAILED" && <FailureSummary hint={workflowFailureHint(detail.failed_phase)} details={failedDetails}>
+      {detail.status === "FAILED" && <FailureSummary hint={workflowFailureHint(detail.failed_phase, detail.logs.length > 0)} details={failedDetails}>
         <Button intent="primary" icon="repeat" disabled={!!detail.rerun_error} onClick={() => onReuse(detail.workflow_id)}>Reuse settings</Button>
       </FailureSummary>}
-      <section aria-label="Steps"><strong>Steps</strong>
+      <section aria-label="Steps"><H6 className="m-0 mb-1">Steps</H6>
         {detail.steps.length ? <StepsTable steps={detail.steps} /> : <p className="text-xs bp5-text-muted">No steps recorded yet.</p>}
       </section>
-      {detail.logs.length > 0 && <section aria-label="Logs"><strong>Slurm job logs</strong>
-        <ul className="list-none p-0 m-0">{detail.logs.map(log => <li key={log.file_id}>
+      {detail.logs.length > 0 && <section aria-label="Logs"><H6 className="m-0 mb-1">Slurm job logs</H6>
+        <ul className="list-none p-0 m-0 text-sm">{detail.logs.map(log => <li key={log.file_id}>
           <a href={originalFileUrl(log.file_id)} target="_blank" rel="noopener noreferrer"><Icon icon="document" size={12} /> {log.name}</a>
         </li>)}</ul>
       </section>}

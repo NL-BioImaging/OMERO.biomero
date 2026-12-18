@@ -19,3 +19,8 @@ test("an unknown or missing phase gets the generic hint", () => {
   expect(workflowFailureHint(null)).toBe(GENERIC_WORKFLOW_HINT);
   expect(workflowFailureHint("SOMETHING_NEW")).toBe(GENERIC_WORKFLOW_HINT);
 });
+
+test("the Slurm job log is mentioned only when one is linked", () => {
+  expect(workflowFailureHint("RUNNING").next).not.toMatch(/Slurm job log/);
+  expect(workflowFailureHint("RUNNING", true).next).toMatch(/Slurm job log/);
+});

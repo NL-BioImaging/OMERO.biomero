@@ -3,22 +3,26 @@
 // LICENSE file in the repository root.
 
 import React, { useCallback, useState } from "react";
-import { Button, Callout, Collapse, Spinner } from "@blueprintjs/core";
+import { Button, Callout, Collapse, H6, Spinner } from "@blueprintjs/core";
 import { fetchWorkflowStats } from "../../apiService";
 import { freshParams } from "../../shared/components/HistoryFilters";
 import usePolling from "../../shared/usePolling";
 
-const averageLabel = seconds => {
-  if (seconds == null) return "-";
-  const minutes = Math.round(seconds / 60);
-  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+/** "6 s", "1m 03s" or "1h 05m": the task durations are mostly seconds, so seconds are shown. */
+export const averageLabel = value => {
+  if (value == null) return "-";
+  const seconds = Math.round(value);
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 };
 
 // Bars are plain divs: three small statistics do not justify a chart library.
-function BarRows({ title, rows, label, value, valueLabel = String }) {
+function BarRows({ title, rows, label, value, valueLabel = row => String(value(row)) }) {
   const largest = Math.max(1, ...rows.map(value));
   return <section aria-label={title} className="min-w-0">
-    <strong>{title}</strong>
+    <H6 className="m-0">{title}</H6>
     {rows.length === 0 && <p className="bp5-text-muted text-xs">No data in this period.</p>}
     <ul className="list-none p-0 m-0 mt-1 flex flex-col gap-1">
       {rows.map(row => <li key={label(row)} className="text-xs">

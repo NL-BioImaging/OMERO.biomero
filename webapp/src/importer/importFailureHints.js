@@ -48,6 +48,16 @@ export const GENERIC_IMPORT_HINT = {
   next: "Try again. If it fails again, send the import ID and the details below to your administrator.",
 };
 
-/** The hint for a recorded failure text; a generic one when nothing matches. */
-export const importFailureHint = description =>
-  RULES.find(({ pattern }) => pattern.test(description || "")) || GENERIC_IMPORT_HINT;
+// The importer records "Failed files: [...]" and paths with its message. File names say nothing
+// about why an import failed ("my-connect.tif"), so only the reason text is matched.
+const failureReason = description => String(description || "")
+  .replace(/Failed files:.*$/is, " ")
+  .replace(/\[[^\]]*\]/g, " ")
+  .replace(/(["'])[^"']*\1/g, " ")
+  .replace(/\S*[\\/]\S*|\S+\.\w{1,6}\b/g, " ");
+
+/** The hint for a recorded failure text; a generic one when no reason is recorded or none matches. */
+export const importFailureHint = description => {
+  const reason = failureReason(description);
+  return RULES.find(({ pattern }) => pattern.test(reason)) || GENERIC_IMPORT_HINT;
+};

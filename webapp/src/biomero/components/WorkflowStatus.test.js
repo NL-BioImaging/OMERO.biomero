@@ -146,7 +146,9 @@ test("statistics load only once they are opened", async () => {
   expect(fetchWorkflowStats).toHaveBeenCalledTimes(1);
   expect(fetchWorkflowStats.mock.calls[0][0].status).toBeUndefined();
   expect(screen.getByText("Task runs per workflow and version")).toBeInTheDocument();
-  expect(screen.getByText("5m")).toBeInTheDocument();
+  expect(screen.getByText("5m 00s")).toBeInTheDocument();
+  expect(screen.queryByText("[object Object]")).not.toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Task runs per workflow and version" })).getByText("3")).toBeInTheDocument();
 });
 
 test("the Slurm jobs tab lists the jobs", async () => {

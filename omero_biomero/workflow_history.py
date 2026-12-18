@@ -433,7 +433,18 @@ def _phase_summary(status, steps):
         summary['phase'] = status
     elif status.startswith(wfs.JOB_STATUS):
         summary['phase'] = wfs.RUNNING
+    elif status == wfs.IMPORTING:
+        summary['phase'] = wfs.RETRIEVING
     return summary
+
+
+def _close_steps(status, steps):
+    """A final run has no step still running: the orchestrator step never records its own end."""
+    if status in wfs.FINAL:
+        for step in steps:
+            if step['status'] not in (wfs.DONE, wfs.FAILED):
+                step['status'] = status
+    return steps
 
 
 def _slurm_logs(conn, workflow_id):
@@ -452,7 +463,9 @@ def _slurm_logs(conn, workflow_id):
     except Exception:
         logger.exception('Could not look up the Slurm job logs of a run')
         return []
-    return [{'file_id': row[0].val, 'name': row[1].val} for row in rows]
+    # The result import also attaches the metadata CSV under this namespace; only logs are logs.
+    return [{'file_id': row[0].val, 'name': row[1].val} for row in rows
+            if not (row[1].val.startswith('metadata_') and row[1].val.endswith('.csv'))]
 
 
 @login_required()
@@ -492,6 +505,7 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
                     break
             config['steps'] = _steps(tracker, tasks)
             config.update(_phase_summary(config['status'], config['steps']))
+            _close_steps(config['status'], config['steps'])
             if light:
                 # The status page refreshes a running run with this cheap answer: no OMERO lookups.
                 return JsonResponse({key: config[key] for key in (

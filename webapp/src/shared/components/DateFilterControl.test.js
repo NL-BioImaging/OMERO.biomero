@@ -37,3 +37,18 @@ test("a custom range is sent as ISO times and can be cleared", async () => {
   userEvent.click(await screen.findByRole("button", { name: /clear/i }));
   expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ preset: "all", dateFrom: null, dateTo: null }));
 });
+
+test("a preset does not select days in the calendar, so picking a day cannot snap the month back", async () => {
+  render(<DateFilterControl value={createDateFilter("last_30_days")} onChange={jest.fn()} />);
+  userEvent.click(screen.getByRole("button", { name: "Last 30 days" }));
+  await screen.findByRole("menuitem", { name: "Today" });
+  expect(screen.queryAllByRole("gridcell", { selected: true })).toHaveLength(0);
+});
+
+test("a custom range is selected in the calendar", async () => {
+  const range = createDateFilter("custom", "include", "2026-12-01", "2026-12-03");
+  render(<DateFilterControl value={range} onChange={jest.fn()} />);
+  userEvent.click(screen.getByRole("button", { name: /2026-12-01/ }));
+  await screen.findByRole("menuitem", { name: "Today" });
+  expect(screen.queryAllByRole("gridcell", { selected: true }).length).toBeGreaterThan(0);
+});

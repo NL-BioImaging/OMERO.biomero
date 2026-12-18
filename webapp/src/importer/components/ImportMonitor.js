@@ -77,7 +77,7 @@ export default function ImportMonitor({ active, isAdmin }) {
         <HistoryList list={list} itemsKey="imports" columns={columns} storageKey="import-monitor" renderRow={renderRow}
           emptyText="No imports match these filters. Try a wider date range." onPage={changeFilters} />
       </div>
-      <Drawer isOpen={Boolean(openUuid)} onClose={() => setOpenUuid(null)} title="Import details" size="min(560px, 90%)">
+      <Drawer isOpen={Boolean(openUuid)} onClose={() => setOpenUuid(null)} title="Import details" size="min(560px, 90%)" style={{ top: 35 }}>
         {openUuid && <ImportDetail key={openUuid} uuid={openUuid} />}
       </Drawer>
     </div>

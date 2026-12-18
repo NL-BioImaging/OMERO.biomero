@@ -64,9 +64,9 @@ export default function HistoryFilters({ filters, onChange, isAdmin, statusOptio
       <DateFilterControl value={filters.date} onChange={date => onChange({ date })} />
       {statusOptions && <HTMLSelect aria-label="Status" options={statusOptions} value={filters.status}
         onChange={event => onChange({ status: event.target.value })} />}
-      <Switch className="mb-0" label="All my groups" checked={filters.allGroups}
+      <Switch className="mb-0" labelElement={<span className="text-sm font-normal">All my groups</span>} checked={filters.allGroups}
         onChange={event => onChange({ allGroups: event.target.checked })} />
-      {isAdmin && <Switch className="mb-0" label="All users" checked={filters.allUsers}
+      {isAdmin && <Switch className="mb-0" labelElement={<span className="text-sm font-normal">All users</span>} checked={filters.allUsers}
         onChange={event => onChange({ allUsers: event.target.checked, user: "" })} />}
       {isAdmin && filters.allUsers && <InputGroup aria-label="Filter by user name" placeholder="User name (Enter)"
         maxLength={MAX_SEARCH_LENGTH} defaultValue={filters.user}

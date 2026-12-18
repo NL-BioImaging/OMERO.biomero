@@ -15,6 +15,8 @@ import WorkflowJobs from "./WorkflowJobs";
 import WorkflowRunDetail, { FINAL_STATUSES } from "./WorkflowRunDetail";
 import WorkflowStats from "./WorkflowStats";
 
+// OMERO's own top bar is 35 px high; the drawer starts below it.
+const DRAWER_STYLE = { top: 35 };
 const STATUS_OPTIONS = [{ value: "all", label: "All statuses" }, { value: "active", label: "Running" },
   { value: "done", label: "Done" }, { value: "failed", label: "Failed" }];
 const ROW_TINTS = { DONE: "bg-green-50", FAILED: "bg-red-50" };
@@ -82,8 +84,8 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
       </div>
       <div className="p-4">
         <Tabs id="status-views" selectedTabId={view} onChange={setView}>
-          <Tab id="runs" title="Runs" />
-          <Tab id="jobs" title="Slurm jobs" />
+          <Tab id="runs" title={<span className="text-base">Runs</span>} />
+          <Tab id="jobs" title={<span className="text-base">Slurm jobs</span>} />
         </Tabs>
         {view === "runs" ? <>
           <HistoryFilters filters={filters} onChange={changeFilters} isAdmin={isAdmin} statusOptions={STATUS_OPTIONS}
@@ -93,7 +95,7 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
             emptyText="No runs match these filters. Try a wider date range." onPage={changeFilters} />
         </> : <WorkflowJobs active={active} isAdmin={isAdmin} />}
       </div>
-      <Drawer isOpen={Boolean(openId)} onClose={() => setOpenId(null)} title="Run details" size="min(640px, 90%)">
+      <Drawer isOpen={Boolean(openId)} onClose={() => setOpenId(null)} title="Run details" size="min(640px, 90%)" style={DRAWER_STYLE}>
         {openId && <WorkflowRunDetail key={openId} id={openId} onReuse={id => { setOpenId(null); onReuse(id); }} />}
       </Drawer>
     </div>

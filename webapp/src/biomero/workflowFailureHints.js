@@ -10,8 +10,9 @@ const COULD_NOT_START = {
 };
 const ANALYSIS_FAILED = {
   summary: "The analysis failed on the cluster.",
-  next: "Check the workflow settings, for example a value the workflow does not accept, then use Reuse settings to run it again. The Slurm job log may show why.",
+  next: "Check the workflow settings, for example a value the workflow does not accept, then use Reuse settings to run it again.",
 };
+const SLURM_LOG_TIP = " The Slurm job log may show why.";
 const RESULTS_NOT_BROUGHT_BACK = {
   summary: "The analysis finished, but its results could not be brought back into OMERO. The results are still on the cluster.",
   next: "Contact your administrator: the results can be retrieved without running the analysis again.",
@@ -31,4 +32,8 @@ export const GENERIC_WORKFLOW_HINT = {
 };
 
 /** The hint for the phase a run failed in; a generic one when the phase is unknown. */
-export const workflowFailureHint = failedPhase => BY_PHASE[failedPhase] || GENERIC_WORKFLOW_HINT;
+export const workflowFailureHint = (failedPhase, hasLogs = false) => {
+  const hint = BY_PHASE[failedPhase] || GENERIC_WORKFLOW_HINT;
+  // Point to the Slurm job log only when one is linked in the details.
+  return hint === ANALYSIS_FAILED && hasLogs ? { ...hint, next: hint.next + SLURM_LOG_TIP } : hint;
+};

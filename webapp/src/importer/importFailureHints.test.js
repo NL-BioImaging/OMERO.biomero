@@ -31,3 +31,11 @@ test("a broad word does not pick the wrong hint", () => {
   expect(importFailureHint("Reader not found for this file").summary).toMatch(/not supported|did not complete/);
   expect(importFailureHint("Unrecognized format: .xyz").summary).toMatch(/format is not supported/);
 });
+
+test("file names and the failed file list never pick a hint", () => {
+  const listed = "Import failed for data package 1234. Failed files: ['/data/lab/t128-connect.tif', '/data/lab/unreadable-timeout.tif']";
+  expect(importFailureHint(listed)).toBe(GENERIC_IMPORT_HINT);
+  expect(importFailureHint("Import failed for /data/x/permission denied corrupt.tif targeting Dataset 7")).toBe(GENERIC_IMPORT_HINT);
+  // The reason still counts when a file is named next to it.
+  expect(importFailureHint("Failed to read /data/a.tif: Permission denied").summary).toMatch(/could not be read/);
+});

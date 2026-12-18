@@ -32,8 +32,10 @@ const getPickerRange = ({ dateFrom, dateTo }) => {
 
 const DateFilterControl = ({ value, onChange }) => {
   const { dateFrom, dateMode, dateTo, preset } = value;
+  // The calendar shows only a custom range. Feeding it a preset's range makes it jump back to the
+  // month the preset starts in whenever a day is picked.
   const [selectedRange, setSelectedRange] = useState(() =>
-    getPickerRange(value)
+    getPickerRange(preset === "custom" ? value : {})
   );
   const today = useMemo(() => {
     const date = new Date();
@@ -42,8 +44,8 @@ const DateFilterControl = ({ value, onChange }) => {
   }, []);
 
   useEffect(() => {
-    setSelectedRange(getPickerRange({ dateFrom, dateTo }));
-  }, [dateFrom, dateTo]);
+    setSelectedRange(getPickerRange(preset === "custom" ? { dateFrom, dateTo } : {}));
+  }, [dateFrom, dateTo, preset]);
 
   const hasCompleteRange = Boolean(selectedRange[0] && selectedRange[1]);
 
@@ -104,7 +106,7 @@ const DateFilterControl = ({ value, onChange }) => {
           onChange={toggleMode}
         />
         <Button
-          disabled={!selectedRange[0] && !selectedRange[1]}
+          disabled={preset === "all" && !selectedRange[0] && !selectedRange[1]}
           icon="filter-remove"
           minimal
           text="Clear"

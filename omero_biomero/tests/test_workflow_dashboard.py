@@ -219,7 +219,7 @@ class WorkflowDetailTests(SimpleTestCase):
             self.engine.dispose()
         self.addCleanup(close)
 
-    def record_run(self, user=1, group=2, status="FAILED", failure="results import failed"):
+    def record_run(self, user=1, group=2, status="FAILED", failure="results import failed", launcher_done=True):
         run = WorkflowRun("Slurm Workflow", "", user, group)
         launcher = Task(run.id, "SLURM_Run_Workflow.py", "2.9", [15], {
             "workflows": ["segment"], "segment_Version": "v1", "Data_Type": "Image", "IDs": [15]})
@@ -228,7 +228,8 @@ class WorkflowDetailTests(SimpleTestCase):
         for task in (launcher, analysis, results):
             run.add_task(task.id)
         analysis.add_job_id(77)
-        launcher.complete_task("launched")
+        if launcher_done:
+            launcher.complete_task("launched")
         analysis.complete_task("done")
         results.fail_task("Could not read the results folder")
         if failure:
@@ -273,6 +274,44 @@ class WorkflowDetailTests(SimpleTestCase):
         run = self.record_run(status="JOB_RUNNING", failure=None)
         _, data = self.detail(run, session())
         self.assertEqual((data["phase"], data["failed_phase"], data["error"]), ("RUNNING", None, None))
+
+    def test_importing_run_is_in_the_retrieving_phase(self):
+        run = self.record_run(status="IMPORTING", failure=None)
+        _, data = self.detail(run, session())
+        self.assertEqual((data["phase"], data["failed_phase"]), ("RETRIEVING", None))
+        self.assertEqual(len(data["phases"]), 7)
+
+    def orchestrator_step(self, status):
+        run = self.record_run(status=status, failure=None, launcher_done=False)
+        _, data = self.detail(run, session())
+        return data["steps"][0]
+
+    def test_a_done_run_shows_no_step_as_still_running(self):
+        step = self.orchestrator_step("DONE")
+        self.assertEqual((step["name"], step["status"]), ("SLURM_Run_Workflow.py", "DONE"))
+
+    def test_a_failed_run_shows_no_step_as_still_running(self):
+        step = self.orchestrator_step("FAILED")
+        self.assertEqual((step["name"], step["status"]), ("SLURM_Run_Workflow.py", "FAILED"))
+
+    def test_a_running_run_keeps_its_orchestrator_step_running(self):
+        run = self.record_run(status="JOB_RUNNING", failure=None, launcher_done=False)
+        _, data = self.detail(run, session())
+        self.assertNotIn(data["steps"][0]["status"], ("DONE", "FAILED"))
+
+    def test_failed_phase_ignores_an_orchestrator_step_that_never_finished(self):
+        run = self.record_run(status="FAILED", launcher_done=False)
+        _, data = self.detail(run, session())
+        self.assertEqual(data["failed_phase"], "RETRIEVING")
+
+    def test_the_metadata_csv_is_not_listed_as_a_slurm_log(self):
+        run = self.record_run()
+        conn = session()
+        conn.getQueryService.return_value.projection.return_value = [
+            [SimpleNamespace(val=9), SimpleNamespace(val="slurm_77.log")],
+            [SimpleNamespace(val=10), SimpleNamespace(val="metadata_77.csv")]]
+        _, data = self.detail(run, conn)
+        self.assertEqual([log["name"] for log in data["logs"]], ["slurm_77.log"])
 
     def test_a_member_cannot_open_another_users_run_but_an_administrator_can(self):
         run = self.record_run(user=99)

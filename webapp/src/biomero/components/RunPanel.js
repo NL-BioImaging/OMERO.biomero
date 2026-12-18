@@ -299,6 +299,14 @@ const RunPanel = ({ onWorkflowError }) => {
     }
   }, [isImporterEnabled, activeWorkflowTab]);
 
+  // Analyze > Status hands over a run to reuse: show it in Previous runs.
+  useEffect(() => {
+    if (!state.reuseRunQuery) return;
+    setActiveWorkflowTab("history");
+    setSearchTerm(state.reuseRunQuery);
+    updateState({ reuseRunQuery: null });
+  }, [state.reuseRunQuery, updateState]);
+
   // Handle workflow click
   const handleWorkflowClick = (workflow) => {
     setDialogRevision(value => value + 1);

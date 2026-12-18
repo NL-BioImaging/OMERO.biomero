@@ -1,0 +1,163 @@
+// Copyright (c) 2026 the OMERO.biomero contributors.
+// Licensed under the GNU Affero General Public License v3.0 or later; see the
+// LICENSE file in the repository root.
+
+import React from "react";
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import WorkflowStatus from "./WorkflowStatus";
+import {
+  fetchWorkflowHistory, fetchWorkflowHistoryDetail, fetchWorkflowJobs, fetchWorkflowStats,
+} from "../../apiService";
+import { POLL_INTERVAL_MS } from "../../shared/usePolling";
+
+jest.mock("../../apiService", () => ({
+  fetchWorkflowHistory: jest.fn(), fetchWorkflowHistoryDetail: jest.fn(),
+  fetchWorkflowJobs: jest.fn(), fetchWorkflowStats: jest.fn(),
+}));
+
+const ID = "aaaaaaaa-1111-2222-3333-444444444444";
+const run = (overrides = {}) => ({
+  workflow_id: ID, workflow_name: "cellpose", status: "DONE", progress: "100%", task: "Done",
+  started: "2026-12-01T10:00:00Z", user_name: "alice", group_name: "lab", ...overrides,
+});
+const page = (runs, extra = {}) => ({ runs, total: runs.length, has_more: false, offset: 0, ...extra });
+const detail = (overrides = {}) => ({
+  ...run(), ended: "2026-12-01T10:05:00Z", form: { version: "v1.2", IDs: [], use_gpu: true }, outputs: [],
+  phases: ["INITIALIZING", "TRANSFERRING", "CONVERTING", "RUNNING", "RETRIEVING", "POSTPROCESSING", "DONE"],
+  phase: "DONE", failed_phase: null, error: null, logs: [], rerun_error: null,
+  steps: [{ task_id: "t1", name: "cellpose", version: "v1.2", status: "DONE", started: "2026-12-01T10:00:00Z",
+    ended: "2026-12-01T10:04:00Z", error: null, jobs: [{ slurm_job_id: "4242", state: "COMPLETED", progress: "100" }] }],
+  ...overrides,
+});
+const settle = async () => { await act(async () => { await Promise.resolve(); }); };
+const lastParams = () => fetchWorkflowHistory.mock.calls[fetchWorkflowHistory.mock.calls.length - 1][3];
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  [fetchWorkflowHistory, fetchWorkflowHistoryDetail, fetchWorkflowJobs, fetchWorkflowStats].forEach(mock => mock.mockReset());
+  fetchWorkflowStats.mockResolvedValue({ by_workflow: [{ name: "cellpose", version: "v1.2", runs: 3, average_seconds: 300 }],
+    per_day: [{ day: "2026-12-01", runs: 3 }], jobs_by_state: [{ state: "COMPLETED", jobs: 3 }] });
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+});
+afterEach(() => { jest.useRealTimers(); });
+
+test("shows runs with tinted rows, the stored progress text and a link to the results", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([
+    run(), run({ workflow_id: "bbbbbbbb-1111-2222-3333-444444444444", status: "FAILED", progress: "40%" }),
+  ]));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  expect(screen.getByRole("row", { name: /DONE/ })).toHaveClass("bg-green-50");
+  expect(screen.getByRole("row", { name: /FAILED/ })).toHaveClass("bg-red-50");
+  expect(screen.getByText("100%")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "aaaaaaaa" })).toHaveAttribute("href",
+    `/webclient/search/?search_query=${encodeURIComponent(`"${ID}"`)}`);
+  expect(screen.getByRole("button", { name: /Results of run aaaaaaaa/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Details of run bbbbbbbb/ })).toBeInTheDocument();
+});
+
+test("a running run shows live elapsed time that grows without a refetch", async () => {
+  jest.setSystemTime(new Date("2026-12-01T10:02:00Z"));
+  fetchWorkflowHistory.mockResolvedValue(page([run({ status: "RUNNING", progress: "10%" })]));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  expect(screen.getByRole("cell", { name: "2m" })).toBeInTheDocument();
+  await act(async () => { jest.advanceTimersByTime(60000); });
+  expect(screen.getByRole("cell", { name: "3m" })).toBeInTheDocument();
+});
+
+test("filters by status and member scope, and members get no all-users switch", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run()]));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  expect(lastParams()).toMatchObject({ scope: "mine", group: "current", status: "all" });
+  expect(screen.queryByRole("checkbox", { name: "All users" })).not.toBeInTheDocument();
+  userEvent.selectOptions(screen.getByRole("combobox"), "failed");
+  await settle();
+  expect(lastParams()).toMatchObject({ status: "failed", offset: 0 });
+});
+
+test("an administrator can see all users and then sees user and group columns", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run()]));
+  render(<WorkflowStatus active isAdmin onReuse={jest.fn()} />);
+  await settle();
+  userEvent.click(screen.getByRole("checkbox", { name: "All users" }));
+  await settle();
+  expect(lastParams().scope).toBe("all");
+  expect(screen.getByRole("columnheader", { name: /^User/ })).toBeInTheDocument();
+  expect(screen.getByText("alice")).toBeInTheDocument();
+});
+
+test("refreshes every poll interval", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run()]));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  const calls = fetchWorkflowHistory.mock.calls.length;
+  await act(async () => { jest.advanceTimersByTime(POLL_INTERVAL_MS); });
+  expect(fetchWorkflowHistory.mock.calls.length).toBe(calls + 1);
+});
+
+test("a finished run opens with its phases, steps and Slurm job, and its settings can be reused", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run()]));
+  fetchWorkflowHistoryDetail.mockResolvedValue(detail({ logs: [{ file_id: 77, name: "slurm-4242.out" }] }));
+  const onReuse = jest.fn();
+  render(<WorkflowStatus active isAdmin={false} onReuse={onReuse} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Results of run/ }));
+  await settle();
+  expect(fetchWorkflowHistoryDetail).toHaveBeenCalledWith(ID, expect.any(AbortSignal));
+  const stepper = screen.getByRole("list", { name: "Progress" });
+  expect(within(stepper).getByText("Analysis")).toBeInTheDocument();
+  expect(screen.getByText("4242")).toBeInTheDocument();
+  expect(screen.getByText(/GPU/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: /slurm-4242.out/ })).toHaveAttribute("href", "/webclient/get_original_file/77/");
+  userEvent.click(screen.getByRole("button", { name: "Reuse settings" }));
+  expect(onReuse).toHaveBeenCalledWith(ID);
+});
+
+test("a failed run explains what went wrong, folds the raw error and offers to reuse the settings", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run({ status: "FAILED" })]));
+  fetchWorkflowHistoryDetail.mockResolvedValue(detail({
+    status: "FAILED", phase: "RUNNING", failed_phase: "RUNNING", error: "Exit code 1",
+    steps: [{ task_id: "t1", name: "cellpose", version: "v1.2", status: "FAILED", started: "2026-12-01T10:00:00Z",
+      ended: "2026-12-01T10:04:00Z", error: "CUDA out of memory", jobs: [] }],
+  }));
+  const onReuse = jest.fn();
+  render(<WorkflowStatus active isAdmin={false} onReuse={onReuse} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+  await settle();
+  expect(screen.getByText("The analysis failed on the cluster.")).toBeInTheDocument();
+  expect(screen.queryByText(/CUDA out of memory/, { selector: "pre" })).not.toBeInTheDocument();
+  userEvent.click(screen.getByRole("button", { name: "Details" }));
+  expect(screen.getByText(/CUDA out of memory/, { selector: "pre" })).toBeVisible();
+  userEvent.click(screen.getByRole("button", { name: "Reuse settings" }));
+  expect(onReuse).toHaveBeenCalledWith(ID);
+});
+
+test("statistics load only once they are opened", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run()]));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  expect(fetchWorkflowStats).not.toHaveBeenCalled();
+  userEvent.click(screen.getByRole("button", { name: "Statistics" }));
+  await settle();
+  expect(fetchWorkflowStats).toHaveBeenCalledTimes(1);
+  expect(fetchWorkflowStats.mock.calls[0][0].status).toBeUndefined();
+  expect(screen.getByText("Runs per workflow and version")).toBeInTheDocument();
+  expect(screen.getByText("5m")).toBeInTheDocument();
+});
+
+test("the Slurm jobs tab lists the jobs", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run()]));
+  fetchWorkflowJobs.mockResolvedValue({ jobs: [{ slurm_job_id: "4242", state: "COMPLETED", progress: "100", task_name: "cellpose",
+    task_version: "v1.2", user_name: "alice", group_name: "lab", started: "2026-12-01T10:00:00Z", ended: "2026-12-01T10:04:00Z" }],
+  total: 1, has_more: false, offset: 0 });
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  userEvent.click(screen.getByRole("tab", { name: "Slurm jobs" }));
+  await settle();
+  expect(screen.getByText("4242")).toBeInTheDocument();
+  expect(screen.getByText("COMPLETED")).toBeInTheDocument();
+});

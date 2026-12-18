@@ -1,0 +1,107 @@
+// Copyright (c) 2026 the OMERO.biomero contributors.
+// Licensed under the GNU Affero General Public License v3.0 or later; see the
+// LICENSE file in the repository root.
+
+import React, { useCallback, useState } from "react";
+import { Button, Callout, HTMLTable, Icon, Spinner, Tag } from "@blueprintjs/core";
+import { fetchWorkflowHistoryDetail } from "../../apiService";
+import FailureSummary from "../../shared/components/FailureSummary";
+import { durationLabel, originalFileUrl, startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
+import usePolling, { useNow } from "../../shared/usePolling";
+import { GPU_INPUT_ID } from "./ComputeResourceChoice";
+import { RunDataTabs, statusIntent } from "./PreviousRuns";
+import { workflowFailureHint } from "../workflowFailureHints";
+
+export const FINAL_STATUSES = ["DONE", "FAILED", "CANCELLED"];
+// What each server-side phase means to a user.
+const PHASE_LABELS = {
+  INITIALIZING: "Starting", TRANSFERRING: "Sending data", CONVERTING: "Converting", RUNNING: "Analysis",
+  RETRIEVING: "Bringing results back", POSTPROCESSING: "Finishing", DONE: "Done",
+};
+
+/** The phases of a run as a step indicator: finished, current, failed and still to come. */
+function PhaseStepper({ detail }) {
+  const reached = detail.phases.indexOf(detail.status === "DONE" ? "DONE" : detail.phase || detail.failed_phase);
+  return <ol aria-label="Progress" className="list-none p-0 m-0 flex flex-wrap items-center gap-2">
+    {detail.phases.map((phase, index) => {
+      const failed = detail.status === "FAILED" && index === reached;
+      const done = index < reached || detail.status === "DONE";
+      const current = !failed && !done && index === reached;
+      return <li key={phase} aria-current={current ? "step" : undefined}>
+        <Tag round minimal={!current && !failed} intent={failed ? "danger" : current ? "primary" : done ? "success" : "none"}
+          icon={failed ? "error" : current ? "refresh" : done ? "tick" : "circle"}>{PHASE_LABELS[phase] || phase}</Tag>
+      </li>;
+    })}
+  </ol>;
+}
+
+function StepsTable({ steps }) {
+  return <HTMLTable compact striped className="w-full text-xs">
+    <thead><tr><th>Step</th><th>Status</th><th>Started</th><th>Duration</th><th>Slurm job</th></tr></thead>
+    <tbody>{steps.map(step => <tr key={step.task_id}>
+      <td className="break-all">{step.name} {step.version}</td>
+      <td><Tag minimal intent={statusIntent(step.status)}>{step.status}</Tag></td>
+      <td>{step.started ? startedLabel(step.started) : "-"}</td>
+      <td>{durationLabel(step.started, step.ended) || "-"}</td>
+      <td>{step.jobs.length ? step.jobs.map(job => <div key={job.slurm_job_id}>
+        <span className="font-mono">{job.slurm_job_id}</span> {job.state} {job.progress}</div>) : "-"}</td>
+    </tr>)}</tbody>
+  </HTMLTable>;
+}
+
+/** One run: phase stepper, steps with their Slurm jobs, results and, when it failed, what to do. */
+export default function WorkflowRunDetail({ id, onReuse }) {
+  const [detail, setDetail] = useState(null);
+  const [error, setError] = useState("");
+  const load = useCallback(async signal => {
+    try {
+      const data = await fetchWorkflowHistoryDetail(id, signal);
+      if (signal.aborted) return;
+      setDetail(data);
+      setError("");
+    } catch (_) {
+      if (!signal.aborted) setError("Could not load this run. Check your connection and OMERO login.");
+    }
+  }, [id]);
+  const running = !(detail && FINAL_STATUSES.includes(detail.status));
+  usePolling(load, running);
+  const now = useNow(running);
+  if (error && !detail) return <Callout intent="danger" icon="error">{error}</Callout>;
+  if (!detail) return <Spinner size={24} aria-label="Loading run" />;
+  const failedDetails = [detail.error, ...detail.steps.filter(step => step.error).map(step => `${step.name}: ${step.error}`)]
+    .filter(Boolean).join("\n");
+  const usesGpu = detail.form[GPU_INPUT_ID];
+  return (
+    <div className="p-4 flex flex-col gap-3">
+      {error && <Callout intent="warning" compact role="status">The details could not be refreshed.</Callout>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Tag intent={statusIntent(detail.status)}>{detail.status}</Tag>
+        <strong>{detail.workflow_name}</strong><span className="bp5-text-muted">{detail.form.version}</span>
+        <a href={workflowSearchUrl(detail.workflow_id)} target="_blank" rel="noopener noreferrer"
+          className="font-mono text-xs break-all">{detail.workflow_id}</a>
+      </div>
+      <div className="text-sm bp5-text-muted">
+        Started {startedLabel(detail.started)} · {durationLabel(detail.started, detail.ended || now) || "duration unavailable"}
+        {usesGpu !== undefined && ` · ${usesGpu ? "GPU" : "CPU"}`}
+      </div>
+      <PhaseStepper detail={detail} />
+      {detail.status === "FAILED" && <FailureSummary hint={workflowFailureHint(detail.failed_phase)} details={failedDetails}>
+        <Button intent="primary" icon="repeat" disabled={!!detail.rerun_error} onClick={() => onReuse(detail.workflow_id)}>Reuse settings</Button>
+      </FailureSummary>}
+      <section aria-label="Steps"><strong>Steps</strong>
+        {detail.steps.length ? <StepsTable steps={detail.steps} /> : <p className="text-xs bp5-text-muted">No steps recorded yet.</p>}
+      </section>
+      {detail.logs.length > 0 && <section aria-label="Logs"><strong>Slurm job logs</strong>
+        <ul className="list-none p-0 m-0">{detail.logs.map(log => <li key={log.file_id}>
+          <a href={originalFileUrl(log.file_id)} target="_blank" rel="noopener noreferrer"><Icon icon="document" size={12} /> {log.name}</a>
+        </li>)}</ul>
+      </section>}
+      {(detail.form.IDs.length > 0 || detail.outputs?.length > 0) && <RunDataTabs detail={detail} />}
+      <div className="flex flex-wrap gap-2">
+        {detail.status === "DONE" && <Button icon="search" onClick={() => window.open(workflowSearchUrl(detail.workflow_id), "_blank", "noopener")}>
+          Find results in OMERO</Button>}
+        {detail.status !== "FAILED" && <Button icon="repeat" disabled={!!detail.rerun_error} onClick={() => onReuse(detail.workflow_id)}>Reuse settings</Button>}
+      </div>
+    </div>
+  );
+}

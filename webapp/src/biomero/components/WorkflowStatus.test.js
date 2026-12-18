@@ -106,7 +106,7 @@ test("a finished run opens with its phases, steps and Slurm job, and its setting
   await settle();
   userEvent.click(screen.getByRole("button", { name: /Results of run/ }));
   await settle();
-  expect(fetchWorkflowHistoryDetail).toHaveBeenCalledWith(ID, expect.any(AbortSignal));
+  expect(fetchWorkflowHistoryDetail).toHaveBeenCalledWith(ID, expect.any(AbortSignal), false);
   const stepper = screen.getByRole("list", { name: "Progress" });
   expect(within(stepper).getByText("Analysis")).toBeInTheDocument();
   expect(screen.getByText("4242")).toBeInTheDocument();
@@ -160,4 +160,18 @@ test("the Slurm jobs tab lists the jobs", async () => {
   await settle();
   expect(screen.getByText("4242")).toBeInTheDocument();
   expect(screen.getByText("COMPLETED")).toBeInTheDocument();
+});
+
+test("a running run is refreshed with the light answer and read completely once it has finished", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run({ status: "RUNNING" })]));
+  fetchWorkflowHistoryDetail.mockResolvedValueOnce(detail({ status: "RUNNING", phase: "RUNNING" }))
+    .mockResolvedValueOnce({ workflow_id: ID, status: "DONE", steps: detail().steps, phases: detail().phases, phase: "DONE", failed_phase: null })
+    .mockResolvedValueOnce(detail({ outputs: [] }));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+  await settle();
+  await act(async () => { jest.advanceTimersByTime(POLL_INTERVAL_MS); });
+  await settle();
+  expect(fetchWorkflowHistoryDetail.mock.calls.map(call => call[2] || false)).toEqual([false, true, false]);
 });

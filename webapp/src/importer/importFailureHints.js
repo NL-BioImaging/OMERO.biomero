@@ -22,12 +22,12 @@ const RULES = [
     next: "Move the files into your group's import folder and import them again.",
   },
   {
-    pattern: /permission denied|no such file|not found|cannot read|unreadable|corrupt|truncated|end of file|ioexception/i,
+    pattern: /permission denied|no such file|file not found|cannot read|unreadable|corrupt|truncated|end of file|ioexception/i,
     summary: "The file could not be read.",
     next: "Check that the file still exists, is fully copied and is not open in another program, then import it again.",
   },
   {
-    pattern: /not recognized|not a member|not allowed|security ?violation|cannot link|insufficient|may not/i,
+    pattern: /(user|group|account)\b[^.]*not recognized|not a member|not allowed|security ?violation|cannot link|insufficient|may not/i,
     summary: "You are not allowed to import into this destination, or your account was not recognised.",
     next: "Choose a dataset or screen you can add data to, or ask its owner for access.",
   },

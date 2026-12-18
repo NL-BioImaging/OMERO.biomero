@@ -285,6 +285,27 @@ class WorkflowDetailTests(SimpleTestCase):
         self.assertEqual(self.detail(run, conn)[0], 200)
         conn.SERVICE_OPTS.setOmeroGroup.assert_called_once_with(3)
 
+    def test_light_detail_skips_every_omero_lookup(self):
+        run = self.record_run(status="JOB_RUNNING", failure=None)
+        conn = session()
+        with patch.object(history, "_inputs") as inputs, patch.object(history, "_outputs") as outputs:
+            response = unwrapped(history.workflow_history_detail)(RequestFactory().get("/", {"light": "1"}), run.id, conn=conn)
+        data = json.loads(response.content)
+        self.assertEqual((data["phase"], data["status"]), ("RUNNING", "JOB_RUNNING"))
+        self.assertIn("steps", data)
+        self.assertNotIn("logs", data)
+        inputs.assert_not_called()
+        outputs.assert_not_called()
+        conn.getQueryService.assert_not_called()
+
+    def test_run_still_opens_when_its_inputs_cannot_be_read_in_the_run_group(self):
+        run = self.record_run(group=3)
+        with patch("omero_biomero.workflow_history._inputs", side_effect=PermissionError("left the group")):
+            status, data = self.detail(run, session(group=2))
+        self.assertEqual(status, 200)
+        self.assertEqual((data["inputs"], data["inputs_available"]), ([], False))
+        self.assertTrue(data["steps"])
+
     def test_slurm_job_logs_are_looked_up_by_workflow_and_only_through_the_users_session(self):
         run = self.record_run()
         conn = session()

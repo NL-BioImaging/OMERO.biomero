@@ -73,9 +73,10 @@ export const fetchImportHistory = (params, signal) =>
 export const fetchImportHistoryDetail = (uuid, signal) =>
   apiRequest(`${getDjangoConstants().urls.import_history}${encodeURIComponent(uuid)}/`, "GET", null, { signal });
 
-export const fetchWorkflowHistoryDetail = (id, signal) =>
+// `light` asks for status, steps and phase only: what changes while a run is running.
+export const fetchWorkflowHistoryDetail = (id, signal, light = false) =>
   apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/`,
-    "GET", null, { signal });
+    "GET", null, { signal, ...(light ? { params: { light: 1 } } : {}) });
 
 export const fetchWorkflowHistoryOutputs = (id, cursor, signal) =>
   apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/outputs/`,

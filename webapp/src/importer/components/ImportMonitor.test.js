@@ -158,3 +158,15 @@ test("an import that cannot be opened says so", async () => {
   await settle();
   expect(screen.getByText(/Could not load this import/)).toBeInTheDocument();
 });
+
+test("a page left open resolves the date preset again on every refresh", async () => {
+  jest.setSystemTime(new Date("2026-12-01T12:00:00Z"));
+  fetchImportHistory.mockResolvedValue(page([order()]));
+  render(<ImportMonitor active isAdmin={false} />);
+  await settle();
+  const first = lastParams();
+  expect(first).not.toHaveProperty("date_preset");
+  jest.setSystemTime(new Date("2026-12-03T12:00:00Z"));
+  await act(async () => { jest.advanceTimersByTime(POLL_INTERVAL_MS); });
+  expect(Date.parse(lastParams().date_to)).toBeGreaterThan(Date.parse(first.date_to));
+});

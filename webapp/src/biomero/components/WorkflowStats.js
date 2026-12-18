@@ -5,6 +5,7 @@
 import React, { useCallback, useState } from "react";
 import { Button, Callout, Collapse, Spinner } from "@blueprintjs/core";
 import { fetchWorkflowStats } from "../../apiService";
+import { freshParams } from "../../shared/components/HistoryFilters";
 import usePolling from "../../shared/usePolling";
 
 const averageLabel = seconds => {
@@ -35,7 +36,7 @@ export default function WorkflowStats({ params, active }) {
   const [failed, setFailed] = useState(false);
   const load = useCallback(async signal => {
     try {
-      const data = await fetchWorkflowStats(params, signal);
+      const data = await fetchWorkflowStats(freshParams(params), signal);
       if (signal.aborted) return;
       setStats(data);
       setFailed(false);

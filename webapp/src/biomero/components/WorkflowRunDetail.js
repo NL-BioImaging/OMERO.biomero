@@ -2,7 +2,7 @@
 // Licensed under the GNU Affero General Public License v3.0 or later; see the
 // LICENSE file in the repository root.
 
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import { Button, Callout, HTMLTable, Icon, Spinner, Tag } from "@blueprintjs/core";
 import { fetchWorkflowHistoryDetail } from "../../apiService";
 import FailureSummary from "../../shared/components/FailureSummary";
@@ -53,11 +53,19 @@ function StepsTable({ steps }) {
 export default function WorkflowRunDetail({ id, onReuse }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
+  const full = useRef(false);
   const load = useCallback(async signal => {
     try {
-      const data = await fetchWorkflowHistoryDetail(id, signal);
+      // The first answer is complete. While the run runs only its status and steps are refreshed;
+      // a run that just finished is read completely once more, for its results.
+      const light = full.current;
+      let data = await fetchWorkflowHistoryDetail(id, signal, light);
       if (signal.aborted) return;
-      setDetail(data);
+      if (light && FINAL_STATUSES.includes(data.status)) data = await fetchWorkflowHistoryDetail(id, signal);
+      if (signal.aborted) return;
+      if (light && data.logs === undefined) setDetail(previous => ({ ...previous, ...data }));
+      else setDetail(data);
+      full.current = true;
       setError("");
     } catch (_) {
       if (!signal.aborted) setError("Could not load this run. Check your connection and OMERO login.");

@@ -463,6 +463,7 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
             run = tracker.repository.get(UUID(str(workflow_id)))
             if not _can_view(run, conn):
                 return JsonResponse({'error': 'Run not found.'}, status=404)
+            light = request.GET.get('light') == '1'
             _enter_run_group(conn, run)
             tasks = [tracker.repository.get(i) for i in run.tasks]
             try:
@@ -491,12 +492,24 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
                     break
             config['steps'] = _steps(tracker, tasks)
             config.update(_phase_summary(config['status'], config['steps']))
+            if light:
+                # The status page refreshes a running run with this cheap answer: no OMERO lookups.
+                return JsonResponse({key: config[key] for key in (
+                    'workflow_id', 'status', 'ended', 'error', 'steps', 'phases', 'phase', 'failed_phase')})
             config['logs'] = _slurm_logs(conn, run.id)
-            config['inputs'] = _inputs(conn, config) if config['form']['IDs'] else []
-            config['inputs_available'] = len(config['inputs']) == len(config['form']['IDs'])
-            _viewer_links(conn, config['inputs'], config['form']['Data_Type'])
+            try:
+                config['inputs'] = _inputs(conn, config) if config['form']['IDs'] else []
+                config['inputs_available'] = len(config['inputs']) == len(config['form']['IDs'])
+                _viewer_links(conn, config['inputs'], config['form']['Data_Type'])
+            except Exception:
+                # E.g. the member has since left the run's group: show the run, without its inputs.
+                logger.exception('Could not read the inputs of a workflow run')
+                config['inputs'], config['inputs_available'] = [], False
             _batch_context(tracker, run, tasks, config, conn)
-            _restore_destinations(conn, config)
+            try:
+                _restore_destinations(conn, config)
+            except Exception:
+                logger.exception('Could not read the destinations of a workflow run')
             # A missing annotation or failed result lookup must not block reuse.
             try:
                 config['outputs'], config['outputs_more'] = _outputs(conn, config)

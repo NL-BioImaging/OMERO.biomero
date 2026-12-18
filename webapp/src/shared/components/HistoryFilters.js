@@ -15,6 +15,18 @@ export const defaultFilters = () => ({
   q: "", offset: 0, date: createDateFilter("last_30_days"), allGroups: false, allUsers: false, user: "", status: "all",
 });
 
+/**
+ * The query to send now. A preset such as "Today" is resolved again for every request, so a page
+ * left open past midnight keeps asking for the current range; `date_preset` is not sent.
+ */
+export const freshParams = ({ date_preset: preset, ...params }) => {
+  if (preset && preset !== "custom" && preset !== "all") {
+    const { dateFrom, dateTo } = createDateFilter(preset, params.date_mode);
+    return { ...params, date_from: dateFrom || undefined, date_to: dateTo || undefined };
+  }
+  return params;
+};
+
 /** The filters as the history endpoints expect them. */
 export const filtersToParams = filters => ({
   q: filters.q || undefined,
@@ -23,6 +35,7 @@ export const filtersToParams = filters => ({
   date_from: filters.date.dateFrom || undefined,
   date_to: filters.date.dateTo || undefined,
   date_mode: filters.date.dateMode,
+  date_preset: filters.date.preset,
   group: filters.allGroups ? "all" : "current",
   scope: filters.allUsers ? "all" : "mine",
   user: filters.allUsers && filters.user ? filters.user : undefined,

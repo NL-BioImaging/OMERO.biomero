@@ -3,6 +3,7 @@
 // LICENSE file in the repository root.
 
 import { useCallback, useState } from "react";
+import { freshParams } from "./components/HistoryFilters";
 import usePolling from "./usePolling";
 
 /**
@@ -22,7 +23,7 @@ export default function useHistoryList(fetchPage, params, active) {
   const paramsKey = JSON.stringify(params);
   const load = useCallback(async signal => {
     try {
-      const data = await fetchPage(JSON.parse(paramsKey), signal);
+      const data = await fetchPage(freshParams(JSON.parse(paramsKey)), signal);
       if (signal.aborted) return;
       setPage({ key: paramsKey, data });
       setError("");

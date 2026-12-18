@@ -26,3 +26,8 @@ test("anything else gets the generic hint, including a missing text", () => {
   expect(importFailureHint(null)).toBe(GENERIC_IMPORT_HINT);
   expect(GENERIC_IMPORT_HINT.next).toMatch(/administrator/);
 });
+
+test("a broad word does not pick the wrong hint", () => {
+  expect(importFailureHint("Reader not found for this file").summary).toMatch(/not supported|did not complete/);
+  expect(importFailureHint("Unrecognized format: .xyz").summary).toMatch(/format is not supported/);
+});

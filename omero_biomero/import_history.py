@@ -59,9 +59,12 @@ def _json_list(text):
 
 def _origin(files, user_name, upload_root=UPLOADER_DESTINATION_DIR):
     """Tell where an order came from, using only what the order recorded."""
-    paths = [str(path).replace(chr(92), "/") for path in files]
-    upload_root = str(upload_root).replace(chr(92), "/").rstrip("/")
-    in_upload_folder = lambda path: path.startswith(f"{upload_root}/") or f"/{UPLOAD_FOLDER}/{user_name}/" in path
+    paths = [str(path).replace("\\", "/") for path in files]
+    upload_root = str(upload_root).replace("\\", "/").rstrip("/")
+
+    def in_upload_folder(path):
+        return path.startswith(f"{upload_root}/") or f"/{UPLOAD_FOLDER}/{user_name}/" in path
+
     if any(f"/{WORKFLOW_RESULTS_FOLDER}/" in path for path in paths):
         return ORIGIN_WORKFLOW
     return ORIGIN_UPLOAD if paths and all(in_upload_folder(path) for path in paths) else ORIGIN_IMPORT

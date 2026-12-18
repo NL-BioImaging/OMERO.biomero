@@ -65,6 +65,12 @@ describe('version parameter notice', () => {
     expect(fetchWorkflowMetadataCached).toHaveBeenCalledTimes(1);
   });
 
+  test('makes no descriptor request while the version is still empty and defaults to the configured one', async () => {
+    renderForm('');
+    await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('v0.5.0'));
+    expect(fetchWorkflowMetadataCached).not.toHaveBeenCalled();
+  });
+
   test('removes the notice and skips the lookup when going back to the configured version', async () => {
     fetchWorkflowMetadataCached.mockResolvedValue({ inputs: [configuredInputs[1]] });
     renderForm();

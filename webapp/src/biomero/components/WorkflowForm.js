@@ -134,7 +134,8 @@ const WorkflowForm = () => {
   // The form and the run use the configured version's parameters, so compare
   // another selected version's descriptor and warn; a stale response is dropped.
   useEffect(() => {
-    const selectedVersionUrl = selectedVersion !== configuredVersion && workflowMetadata
+    // An empty selection is the moment before the configured version is defaulted; nothing to compare yet.
+    const selectedVersionUrl = selectedVersion && selectedVersion !== configuredVersion && workflowMetadata
       ? versionRepoUrl(ghURL, selectedVersion) : null;
     if (!selectedVersionUrl) {
       setVersionCheck(VERSION_CHECK_IDLE);

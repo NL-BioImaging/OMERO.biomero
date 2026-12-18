@@ -3,12 +3,13 @@
 // LICENSE file in the repository root.
 
 import React from "react";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import WorkflowInput from "./WorkflowInput";
 import WorkflowOutput from "./WorkflowOutput";
 import PlateWorkflowInput from "./plate/PlateWorkflowInput";
 import DatasetSelectWithPopover from "./DatasetSelectWithPopover";
 import { useAppContext } from "../../AppContext";
+import { fetchPlatesData } from "../../apiService";
 
 jest.mock("../../AppContext", () => ({ useAppContext: jest.fn() }));
 jest.mock("../../apiService", () => ({ fetchPlateImages: jest.fn(), fetchPlatesData: jest.fn() }));
@@ -78,4 +79,28 @@ test("output picker offers the chosen destination dataset", () => {
   });
 
   expect(picker.confirmedItems).toEqual([{ index: "dataset-12", data: "Results" }]);
+});
+
+test("single plate input offers the plate it confirmed", () => {
+  const plate = node("plate", 4, "P4");
+  const { picker } = renderWith(WorkflowInput, {
+    ...imageInputState([plate]), formData: { workflowMode: "plates" },
+  });
+  expect(picker.confirmedItems).toEqual([]);
+
+  act(() => picker.onChange(["plate-4"]));
+
+  expect(DatasetSelectWithPopover.mock.calls.pop()[0].confirmedItems).toEqual([plate]);
+});
+
+test("plates listed for a confirmed screen can be expanded", async () => {
+  fetchPlatesData.mockResolvedValue({ plates: [{ id: 9, name: "P9", childCount: 0 }] });
+  const { picker, updateState } = renderWith(PlateWorkflowInput, {
+    formData: {}, workflowInputState: {}, omeroFileTreeData: { "screen-4": { index: "screen-4", children: [] } },
+  });
+
+  await picker.onChange(["screen-4"]);
+
+  const tree = updateState.mock.calls.map(([change]) => change.omeroFileTreeData).filter(Boolean).pop();
+  expect(tree["plate-9"].isFolder).toBe(true);
 });

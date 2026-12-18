@@ -10,6 +10,7 @@ import HistoryList from "../../shared/components/HistoryList";
 import { startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
 import useHistoryList from "../../shared/useHistoryList";
 import LiveElapsed from "../../shared/components/LiveElapsed";
+import { currentTaskLabel } from "../workflowPhases";
 import { statusIntent } from "./PreviousRuns";
 import WorkflowJobs from "./WorkflowJobs";
 import WorkflowRunDetail, { FINAL_STATUSES } from "./WorkflowRunDetail";
@@ -60,7 +61,7 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
       <td>{fraction !== null && <ProgressBar value={fraction} stripes={false} animate={false}
         intent={run.status === "FAILED" ? "danger" : run.status === "DONE" ? "success" : "primary"} />}
         <span className="text-xs">{run.progress}</span></td>
-      <td className="truncate" title={run.task}>{run.task}</td>
+      <td className="truncate" title={currentTaskLabel(run)}>{currentTaskLabel(run)}</td>
       <td>{startedLabel(run.started)}</td>
       <td>{final ? "-" : <LiveElapsed started={run.started} active={active} />}</td>
       {showUsers && <td className="truncate">{run.user_name}</td>}
@@ -89,7 +90,7 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
         </Tabs>
         {view === "runs" ? <>
           <HistoryFilters filters={filters} onChange={changeFilters} isAdmin={isAdmin} statusOptions={STATUS_OPTIONS}
-            searchLabel="Search workflow name or ID" />
+            searchLabel="Search name or ID" />
           <WorkflowStats params={statsParams} active={active} />
           <HistoryList list={list} itemsKey="runs" columns={columns} storageKey="workflow-status" renderRow={renderRow}
             emptyText="No runs match these filters. Try a wider date range." onPage={changeFilters} />

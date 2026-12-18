@@ -73,7 +73,7 @@ export default function ImportMonitor({ active, isAdmin }) {
       </div>
       <div className="p-4">
         <HistoryFilters filters={filters} onChange={changeFilters} isAdmin={isAdmin}
-          searchLabel="Search file names or import ID" />
+          searchLabel="Search file or ID" />
         <HistoryList list={list} itemsKey="imports" columns={columns} storageKey="import-monitor" renderRow={renderRow}
           emptyText="No imports match these filters. Try a wider date range." onPage={changeFilters} />
       </div>

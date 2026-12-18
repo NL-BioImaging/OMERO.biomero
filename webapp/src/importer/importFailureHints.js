@@ -22,7 +22,7 @@ const RULES = [
     next: "Move the files into your group's import folder and import them again.",
   },
   {
-    pattern: /permission denied|no such file|file not found|cannot read|unreadable|corrupt|truncated|end of file|ioexception/i,
+    pattern: /permission denied|no such file|file not found|cannot read|unreadable|corrupt|truncated|end of file|ioexception|invalid tiff file|not recognized as (a )?file or directory/i,
     summary: "The file could not be read.",
     next: "Check that the file still exists, is fully copied and is not open in another program, then import it again.",
   },

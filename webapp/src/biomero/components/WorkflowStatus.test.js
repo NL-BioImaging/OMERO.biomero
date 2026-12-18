@@ -57,6 +57,17 @@ test("shows runs with tinted rows, the stored progress text and a link to the re
   expect(screen.getByRole("button", { name: /Details of run bbbbbbbb/ })).toBeInTheDocument();
 });
 
+test("the current task column hides internal script names", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([
+    run({ task: "SLURM_Import_Results.py" }),
+    run({ workflow_id: "cccccccc-1111-2222-3333-444444444444", status: "TRANSFERRING", task: "_SLURM_Image_Transfer.py" }),
+  ]));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  expect(screen.queryByText(/SLURM_Import_Results|_SLURM_Image_Transfer/)).not.toBeInTheDocument();
+  expect(screen.getByRole("cell", { name: "Sending data" })).toBeInTheDocument();
+});
+
 test("a running run shows live elapsed time that grows without a refetch", async () => {
   jest.setSystemTime(new Date("2026-12-01T10:02:00Z"));
   fetchWorkflowHistory.mockResolvedValue(page([run({ status: "RUNNING", progress: "10%" })]));

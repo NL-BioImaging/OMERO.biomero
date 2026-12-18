@@ -11,13 +11,9 @@ import usePolling, { useNow } from "../../shared/usePolling";
 import { GPU_INPUT_ID } from "./ComputeResourceChoice";
 import { RunDataTabs, statusIntent } from "./PreviousRuns";
 import { workflowFailureHint } from "../workflowFailureHints";
+import { PHASE_LABELS } from "../workflowPhases";
 
 export const FINAL_STATUSES = ["DONE", "FAILED", "CANCELLED"];
-// What each server-side phase means to a user.
-const PHASE_LABELS = {
-  INITIALIZING: "Starting", TRANSFERRING: "Sending data", CONVERTING: "Converting", RUNNING: "Analysis",
-  RETRIEVING: "Bringing results back", POSTPROCESSING: "Finishing", DONE: "Done",
-};
 
 /** The phases of a run as a step indicator: finished, current, failed and still to come. */
 function PhaseStepper({ detail }) {
@@ -41,7 +37,7 @@ function StepsTable({ steps }) {
     <tbody>{steps.map(step => <tr key={step.task_id}>
       <td className="whitespace-nowrap">{step.name} {step.version}</td>
       <td><Tag minimal intent={statusIntent(step.status)}>{step.status}</Tag></td>
-      <td>{step.started ? startedLabel(step.started) : "-"}</td>
+      <td className="whitespace-nowrap">{step.started ? startedLabel(step.started) : "-"}</td>
       <td>{durationLabel(step.started, step.ended) || "-"}</td>
       <td>{step.jobs.length ? step.jobs.map(job => <div key={job.slurm_job_id}>
         <span className="font-mono">{job.slurm_job_id}</span> {job.state} {job.progress}</div>) : "-"}</td>

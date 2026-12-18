@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { useAppContext } from "../../AppContext";
 import { fetchProjectData } from "../../apiService";
@@ -65,4 +65,23 @@ test("merges asynchronously loaded project datasets into the latest tree", async
   expect(patch.omeroFileTreeData["dataset-999"].data).toBe(
     "Concurrent dataset"
   );
+});
+
+test("a dataset inside a project can be expanded only when it has images", async () => {
+  const updateState = jest.fn();
+  useAppContext.mockReturnValue({
+    state: { user: { active_group_id: 0 }, omeroFileTreeData: {}, omeroFileTreeSelection: [] },
+    updateState,
+  });
+  fetchProjectData.mockResolvedValue({
+    datasets: [{ id: 1, name: "Full", childCount: 3 }, { id: 2, name: "Empty", childCount: 0 }],
+  });
+
+  render(<OmeroDataBrowser onSelectCallback={jest.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Expand project" }));
+
+  await waitFor(() => expect(updateState).toHaveBeenCalledTimes(1));
+  const { omeroFileTreeData } = updateState.mock.calls[0][0]({ omeroFileTreeData: { "project-2": {} } });
+  expect(omeroFileTreeData["dataset-1"].isFolder).toBe(true);
+  expect(omeroFileTreeData["dataset-2"].isFolder).toBe(false);
 });

@@ -674,6 +674,7 @@ const WorkflowOutput = ({ onSelectionChange, plateMode = false }) => {
                 )}
                 onChange={handleContainerChange}
                 multiSelect={false}
+                confirmedItems={selectedContainerId ? [{ index: `${containerType}-${selectedContainerId}`, data: selectedContainers?.[0] }] : []}
                 intent={hasOutputSelection ? "" : "danger"}
                 allowedCategories={[containerCategory]}
                 tagProps={(val) => {

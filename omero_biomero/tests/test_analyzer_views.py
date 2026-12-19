@@ -6,6 +6,18 @@ from unittest.mock import MagicMock, patch
 from django.test import TestCase
 
 
+def _member_conn():
+    conn = MagicMock()
+    conn.isAdmin.return_value = False
+    return conn
+
+
+def _admin_conn():
+    conn = _member_conn()
+    conn.isAdmin.return_value = True
+    return conn
+
+
 def _raw(func_name):  # fetch undecorated view
     from omero_biomero import analyzer_views as av
 
@@ -19,6 +31,12 @@ class AnalyzerViewsTests(TestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+
+    def setUp(self):
+        from omero_biomero import analyzer_views as av
+
+        av._local_descriptor_cache.clear()
+        self.addCleanup(av._local_descriptor_cache.clear)
 
     # Helper: stub SlurmClient context manager
     class _StubSlurmBase:
@@ -915,9 +933,9 @@ class AnalyzerViewsTests(TestCase):
     def _lookup(self, repo=None, name=None, admin=False, headers=None, stub=None,
                 timeout="", **stub_attrs):
         """Call the view as a member or an admin; return (response, stub class)."""
-        from django.core.cache import cache
+        from omero_biomero import analyzer_views as av
 
-        cache.clear()
+        av._descriptor_cache().clear()
         stub = type("StubSlurm", (stub or self._StubSlurmBase,), {"calls": [], **stub_attrs})
         config = configparser.ConfigParser()
         config["UI"] = {"descriptor_lookup_timeout": timeout}
@@ -939,19 +957,20 @@ class AnalyzerViewsTests(TestCase):
                 self.assertEqual(stub.calls[0][0], repo)
 
     def test_member_cannot_look_up_an_unconfigured_repository(self):
-        from django.core.cache import cache
+        from omero_biomero.analyzer_views import _descriptor_cache as cache
 
         resp, stub = self._lookup(repo="https://github.com/other/wfB")
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(stub.calls, [])
-        self.assertIsNone(cache.get("workflow_metadata:https://github.com/other/wfB"))
+        self.assertIsNone(cache().get(
+            "workflow_metadata:https://github.com/other/wfB:https://github.com/other/wfB"))
 
     def test_member_cannot_read_an_unconfigured_repository_from_the_cache(self):
-        from django.core.cache import cache
+        from omero_biomero.analyzer_views import _descriptor_cache
 
         repo = "https://github.com/other/wfB"
         resp, _ = self._lookup(repo=repo)  # clears the cache first
-        cache.set(f"workflow_metadata:{repo}", {"name": "admin lookup"})
+        _descriptor_cache().set(f"workflow_metadata:{repo}:{repo}", {"name": "admin lookup"})
         request = SimpleNamespace(method="GET", GET={"repo": repo}, headers={})
         conn = MagicMock()
         conn.isAdmin.return_value = False
@@ -974,13 +993,13 @@ class AnalyzerViewsTests(TestCase):
                     self.assertEqual(stub.calls, [])
 
     def test_only_admins_can_skip_the_cache(self):
-        from django.core.cache import cache
+        from omero_biomero.analyzer_views import _descriptor_cache
 
         for admin, expected_calls in ((False, 0), (True, 1)):
             with self.subTest(admin=admin):
                 repo = "https://github.com/org/wfA"
                 _, _ = self._lookup(repo=repo, admin=admin)  # clears the cache first
-                cache.set(f"workflow_metadata:{repo}", {"cached": True})
+                _descriptor_cache().set(f"workflow_metadata:{repo}:{repo}", {"cached": True})
                 request = SimpleNamespace(method="GET", GET={"repo": repo},
                                           headers={"Cache-Control": "no-cache"})
                 conn = MagicMock()
@@ -1009,7 +1028,7 @@ class AnalyzerViewsTests(TestCase):
         self.assertEqual(stub.calls, [("wfA", 5, 0)])
 
     def test_failed_lookup_serves_the_stale_copy_or_a_safe_error(self):
-        from django.core.cache import cache
+        from omero_biomero.analyzer_views import _descriptor_cache
 
         class Failing(self._StubSlurmBase):
             def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
@@ -1020,7 +1039,7 @@ class AnalyzerViewsTests(TestCase):
         self.assertEqual(resp.status_code, 502)
         self.assertNotIn("secret", resp.content.decode())
 
-        cache.set(f"workflow_metadata:{repo}:stale", {"name": "old"})
+        _descriptor_cache().set(f"workflow_metadata:{repo}:{repo}:stale", {"name": "old"})
         request = SimpleNamespace(method="GET", GET={"repo": repo}, headers={})
         conn = MagicMock()
         conn.isAdmin.return_value = False
@@ -1053,6 +1072,136 @@ class AnalyzerViewsTests(TestCase):
         resp, _ = self._lookup(repo="https://github.com/org/wfA", stub=NotFound)
         self.assertEqual(resp.status_code, 502)
         self.assertIn("No descriptor file found", json.loads(resp.content)["error"])
+
+    # --- get_workflow_metadata descriptor cache ---
+    def _cached_metadata_call(self, stub, name="wfA", default_cache=None):
+        """Call the view once with ``stub`` as SlurmClient."""
+        from django.core.cache import caches
+        from django.core.cache.backends.dummy import DummyCache
+
+        request = SimpleNamespace(method="GET", GET={}, headers={})
+        with patch("omero_biomero.analyzer_views.SlurmClient", stub), patch(
+            "omero_biomero.analyzer_views.caches",
+            {"default": default_cache or DummyCache("dummy", {})},
+        ):
+            resp = _raw("get_workflow_metadata")(request, conn=_member_conn(), name=name)
+        return resp
+
+    def _counting_stub(self, repo="https://github.com/org/wfA/tree/v1.0.0",
+                       fail=False):
+        calls = []
+
+        class Stub(self._StubSlurmBase):
+            slurm_model_repos = {"wfA": repo}
+
+            def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
+                calls.append(name)
+                if fail:
+                    raise RuntimeError("GitHub 429")
+                return {"description": f"from {repo}"}
+
+        return Stub, calls
+
+    def test_workflow_metadata_second_call_is_cached_under_a_dummy_cache(self):
+        # OMERO.web's default cache stores nothing; descriptors must still
+        # be fetched from GitHub only once.
+        stub, calls = self._counting_stub()
+        first = self._cached_metadata_call(stub)
+        second = self._cached_metadata_call(stub)
+        self.assertEqual(first["X-Cache"], "MISS")
+        self.assertEqual(second["X-Cache"], "HIT")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(json.loads(first.content), json.loads(second.content))
+
+    def test_workflow_metadata_uses_the_configured_cache_when_it_stores(self):
+        from django.core.cache.backends.locmem import LocMemCache
+        from omero_biomero import analyzer_views as av
+
+        site_cache = LocMemCache("site-cache-test", {})
+        self.addCleanup(site_cache.clear)
+        stub, calls = self._counting_stub()
+        self._cached_metadata_call(stub, default_cache=site_cache)
+        self._cached_metadata_call(stub, default_cache=site_cache)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(av._local_descriptor_cache.get(
+            "workflow_metadata:wfA:https://github.com/org/wfA/tree/v1.0.0"))
+
+    def test_workflow_metadata_new_version_is_fetched_at_once(self):
+        old, old_calls = self._counting_stub("https://github.com/org/wfA/tree/v1.0.0")
+        new, new_calls = self._counting_stub("https://github.com/org/wfA/tree/v2.0.0")
+        self._cached_metadata_call(old)
+        resp = self._cached_metadata_call(new)
+        self.assertEqual(resp["X-Cache"], "MISS")
+        self.assertEqual(len(new_calls), 1)
+        self.assertEqual(
+            json.loads(resp.content)["githubUrl"],
+            "https://github.com/org/wfA/tree/v2.0.0",
+        )
+
+    def test_workflow_metadata_no_cache_header_refetches(self):
+        stub, calls = self._counting_stub()
+        self._cached_metadata_call(stub)
+        request = SimpleNamespace(
+            method="GET", GET={}, headers={"Cache-Control": "no-cache"})
+        from django.core.cache.backends.dummy import DummyCache
+
+        admin = _member_conn()
+        admin.isAdmin.return_value = True
+
+        with patch("omero_biomero.analyzer_views.SlurmClient", stub), patch(
+            "omero_biomero.analyzer_views.caches",
+            {"default": DummyCache("dummy", {})},
+        ):
+            resp = _raw("get_workflow_metadata")(request, conn=admin, name="wfA")
+        self.assertEqual(resp["X-Cache"], "MISS")
+        self.assertEqual(len(calls), 2)
+
+    def test_workflow_metadata_serves_stale_when_github_fails(self):
+        ok, _ = self._counting_stub()
+        self._cached_metadata_call(ok)
+        # Expire the fresh entry, keep the stale copy.
+        from omero_biomero import analyzer_views as av
+
+        key = "workflow_metadata:wfA:https://github.com/org/wfA/tree/v1.0.0"
+        av._local_descriptor_cache.delete(key)
+        broken, calls = self._counting_stub(fail=True)
+        resp = self._cached_metadata_call(broken)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["X-Cache"], "STALE")
+        self.assertEqual(len(calls), 1)
+
+    def test_workflow_metadata_ttl_follows_the_configured_url(self):
+        from omero_biomero import analyzer_views as av
+
+        for repo, ttl in (
+            ("https://github.com/org/wfA/tree/v1.0.0", av.DESCRIPTOR_TTL_VERSIONED),
+            ("https://github.com/org/wfA", av.DESCRIPTOR_TTL_UNVERSIONED),
+        ):
+            with self.subTest(repo=repo):
+                stub, _ = self._counting_stub(repo)
+                with patch.object(av._local_descriptor_cache, "set") as cache_set:
+                    self._cached_metadata_call(stub)
+                self.assertEqual(cache_set.call_args_list[0].args[2], ttl)
+
+    def test_workflow_metadata_repo_hit_needs_no_slurm_config(self):
+        from django.core.cache.backends.dummy import DummyCache
+
+        stub, calls = self._counting_stub()
+        request = SimpleNamespace(
+            method="GET", GET={"repo": "https://github.com/org/x"}, headers={})
+        patched = {"default": DummyCache("dummy", {})}
+        with patch("omero_biomero.analyzer_views.SlurmClient", stub), patch(
+                "omero_biomero.analyzer_views.caches", patched):
+            _raw("get_workflow_metadata")(request, conn=_admin_conn())
+        with patch("omero_biomero.analyzer_views.SlurmClient") as no_config, patch(
+                "omero_biomero.analyzer_views.caches", patched):
+            resp = _raw("get_workflow_metadata")(request, conn=_admin_conn())
+        self.assertEqual(resp["X-Cache"], "HIT")
+        no_config.from_config.assert_not_called()
+
+    def test_workflow_metadata_fails_without_stale_copy(self):
+        broken, _ = self._counting_stub(fail=True)
+        self.assertEqual(self._cached_metadata_call(broken).status_code, 502)
 
     def test_workflow_compute_options_follow_the_admin_gpu_policy(self):
         from omero_biomero.analyzer_views import workflow_compute_options

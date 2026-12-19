@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState } from "react";
+import React, { createContext, useContext, useRef, useState } from "react";
 import {
   fetchomeroFileTreeData,
   fetchFolderData,
@@ -540,11 +540,20 @@ export const AppProvider = ({ children }) => {
   //   }
   // };
 
-  const loadOmeroTreeData = async () => {
+  // Counts tree requests, so a slower response for an earlier owner choice
+  // cannot replace the tree of a later one.
+  const latestOmeroTreeRequest = useRef(0);
+
+  const loadOmeroTreeData = async (ownerId) => {
+    const treeRequest = ++latestOmeroTreeRequest.current;
     setLoading(true);
     setError(null);
     try {
-      const omeroFileTreeData = await fetchomeroFileTreeData();
+      const omeroFileTreeData = await fetchomeroFileTreeData(ownerId);
+      if (treeRequest !== latestOmeroTreeRequest.current) {
+        console.debug("Ignoring an outdated OMERO tree response");
+        return;
+      }
       const transformedData = transformStructure(omeroFileTreeData);
       // Add source key to each item
       Object.keys(transformedData).forEach((key) => {

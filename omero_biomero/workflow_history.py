@@ -419,7 +419,14 @@ def _batch_context(tracker, run, tasks, config, conn):
         return
 
 
-def _steps(tracker, tasks):
+def _step_status(task, run_status):
+    """A task the cancel closed shows CANCELLED in a cancelled run: it recorded that status before it failed."""
+    if task.failed:
+        return wfs.CANCELLED if run_status == wfs.CANCELLED and task.status == wfs.CANCELLED else wfs.FAILED
+    return wfs.DONE if task.completed else (task.status or wfs.RUNNING)
+
+
+def _steps(tracker, tasks, run_status):
     """The run's tasks with their times and Slurm jobs, read from the projection tables."""
     if not tasks:
         return []
@@ -438,7 +445,7 @@ def _steps(tracker, tasks):
         timing = times.get(task.id)
         steps.append({
             'task_id': str(task.id), 'name': task.task_name, 'version': task.task_version,
-            'status': wfs.FAILED if task.failed else wfs.DONE if task.completed else (task.status or wfs.RUNNING),
+            'status': _step_status(task, run_status),
             'started': _utc_timestamp(timing['start_time']) if timing else None,
             'ended': _utc_timestamp(timing['end_time']) if timing else None,
             'jobs': [{'slurm_job_id': row['slurm_job_id'], 'state': row['status'], 'progress': row['progress']}
@@ -461,8 +468,9 @@ def _phase_summary(status, steps):
         failed = next((step for step in reversed(steps) if step['status'] == wfs.FAILED), None)
         summary['failed_phase'] = _phase_of(failed['name']) if failed else None
     elif status == wfs.CANCELLED:
-        # A cancelled run ends as failed: its failed step, else the last step it started, is where it stopped.
-        stopped = next((step for step in reversed(steps) if step['status'] == wfs.FAILED), steps[-1] if steps else None)
+        # A cancelled run ends as failed: its failed or cancelled step, else the last step it started, is where it stopped.
+        stopped = next((step for step in reversed(steps) if step['status'] in (wfs.FAILED, wfs.CANCELLED)),
+                       steps[-1] if steps else None)
         summary['failed_phase'] = _phase_of(stopped['name']) if stopped else None
     elif status == wfs.CANCELLING:
         # Still stopping: the phase of the step that has not ended yet.
@@ -593,7 +601,7 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
             if event is not None:
                 config['ended'] = event.timestamp
                 config['error'] = getattr(event, 'error_message', None)
-            config['steps'] = _steps(tracker, tasks)
+            config['steps'] = _steps(tracker, tasks, config['status'])
             config.update(_phase_summary(config['status'], config['steps']))
             _close_steps(config['status'], config['steps'])
             if light:

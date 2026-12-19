@@ -39,15 +39,13 @@ SLURM_LOG_LIMIT = 20
 # Rows the statistics return: the most used workflow versions, and the latest days.
 STATS_ROWS = 20
 STATS_DAYS = 90
-# What the cancel endpoint answers for each outcome of biomero's checked cancel method.
-# A user who may not cancel a run gets the same answer as for a run that does not exist,
-# like the run detail, so the endpoint does not tell that someone else's run exists.
+# The HTTP status of each outcome of biomero's checked cancel method that records or reports something.
+# A user who may not cancel a run gets the same 404 as for a run that does not exist (the view
+# answers it before this map), like the run detail, so the endpoint does not reveal someone else's run.
 CANCEL_OUTCOME_STATUS = {
     cancel_outcome.REQUESTED: 202,
     cancel_outcome.ALREADY_REQUESTED: 200,
     cancel_outcome.FINISHED: 409,
-    cancel_outcome.NOT_ALLOWED: 404,
-    cancel_outcome.NOT_FOUND: 404,
 }
 CANCEL_OUTCOME_MESSAGES = {
     # SLURM_Run_Workflow_Batched.py does not check for a cancel when it runs
@@ -552,7 +550,7 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
                 # The status page refreshes a running run with this cheap answer: no OMERO lookups.
                 return JsonResponse({key: config[key] for key in (
                     'workflow_id', 'status', 'ended', 'error', 'steps', 'phases', 'phase', 'failed_phase',
-                    'cancel_requested', 'can_cancel')})
+                    'cancel_requested', 'cancel_reason', 'cancel_requested_by', 'cancel_requested_by_name', 'can_cancel')})
             config['logs'] = _slurm_logs(conn, run.id)
             try:
                 config['inputs'] = _inputs(conn, config) if config['form']['IDs'] else []
@@ -604,6 +602,7 @@ def _can_cancel(owner_id, ended, cancel_requested, conn):
     """
     if ended or cancel_requested:
         return False
+    # Core's rule reads only the run's user, so a stand-in for the run is enough for a list row.
     return WorkflowRun.may_be_cancelled_by(
         SimpleNamespace(user=owner_id), conn.getEventContext().userId, may_cancel_others=conn.isAdmin())
 
@@ -753,11 +752,11 @@ def workflow_history_cancel(request, workflow_id, conn=None, **kwargs):
     except Exception:
         logger.exception(f"Could not request cancel of workflow {workflow_id}")
         return JsonResponse({"error": "Cancelling workflows is unavailable."}, status=503)
+    if outcome in (cancel_outcome.NOT_FOUND, cancel_outcome.NOT_ALLOWED):
+        return JsonResponse({"error": "Run not found."}, status=404)
     if outcome not in CANCEL_OUTCOME_STATUS:
         logger.error(f"Unknown outcome {outcome!r} of the cancel of workflow {workflow_id}")
         return JsonResponse({"error": "Cancelling workflows is unavailable."}, status=503)
-    if outcome in (cancel_outcome.NOT_FOUND, cancel_outcome.NOT_ALLOWED):
-        return JsonResponse({"error": "Run not found."}, status=404)
     return JsonResponse({"workflow_id": str(workflow_id), "outcome": outcome,
                          "message": CANCEL_OUTCOME_MESSAGES[outcome]},
                         status=CANCEL_OUTCOME_STATUS[outcome])

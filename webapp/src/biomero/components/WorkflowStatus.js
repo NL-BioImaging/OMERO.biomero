@@ -80,7 +80,7 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
         <Button small minimal icon="list-detail-view" onClick={() => setOpenId(run.workflow_id)}
           aria-label={`${run.status === "DONE" ? "Results" : "Details"} of run ${run.workflow_id.slice(0, 8)}`}>
           {run.status === "DONE" ? "Results" : "Details"}</Button>
-        {run.can_cancel && !cancelling && <AbortRunButton small minimal id={run.workflow_id} label={run.workflow_id.slice(0, 8)}
+        <AbortRunButton small minimal offered={Boolean(run.can_cancel) && !cancelling} id={run.workflow_id} label={run.workflow_id.slice(0, 8)}
           onAnswered={outcome => answered(run.workflow_id, outcome)} />}
       </div></td>
     </tr>;

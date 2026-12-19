@@ -118,7 +118,7 @@ export default function WorkflowRunDetail({ id, onReuse, onCancelAnswered }) {
       <div className="flex flex-wrap gap-2">
         {detail.status === "DONE" && <Button icon="search" onClick={() => window.open(workflowSearchUrl(detail.workflow_id), "_blank", "noopener")}>
           Find results in OMERO</Button>}
-        {detail.can_cancel && <AbortRunButton id={detail.workflow_id} label={detail.workflow_id.slice(0, 8)} onAnswered={cancelAnswered} />}
+        <AbortRunButton offered={Boolean(detail.can_cancel)} id={detail.workflow_id} label={detail.workflow_id.slice(0, 8)} onAnswered={cancelAnswered} />}
         {detail.status !== "FAILED" && <Button icon="repeat" disabled={!!detail.rerun_error} onClick={() => onReuse(detail.workflow_id)}>Reuse settings</Button>}
       </div>
     </div>

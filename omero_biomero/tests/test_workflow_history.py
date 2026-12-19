@@ -443,7 +443,6 @@ def test_history_database_precedence(monkeypatch, explicit_env, config_url, expe
             assert factory.call_args.kwargs['env']['SQLALCHEMY_URL'] == expected
 
 
-
 OWNER_ID = 1
 OTHER_USER_ID = 7
 
@@ -585,6 +584,13 @@ class WorkflowCancelTests(SimpleTestCase):
         self.assertEqual(status, 404)
         self.assertIs(self.stored_run_state(workflow_id).cancel_requested, False)
 
+    def test_not_allowed_is_the_same_404_as_not_found(self):
+        for outcome in (cancel_outcome.NOT_ALLOWED, cancel_outcome.NOT_FOUND):
+            with patch.object(history, "history_tracker") as factory:
+                factory.return_value.__enter__.return_value.request_workflow_cancel_for_user.return_value = outcome
+                status, body = cancel(uuid4(), requester())
+            self.assertEqual((status, body), (404, {"error": "Run not found."}))
+
     def test_unknown_outcome_is_a_service_error(self):
         with patch.object(history, "history_tracker") as factory:
             factory.return_value.__enter__.return_value.request_workflow_cancel_for_user.return_value = "new"
@@ -694,6 +700,11 @@ class CancelPhaseTests(SimpleTestCase):
                  {"name": "SLURM_Run_Workflow.py", "status": "FAILED"}]
         summary = history._phase_summary("CANCELLED", steps)
         self.assertEqual((summary["phase"], summary["failed_phase"]), (None, "RUNNING"))
+
+    def test_cancelled_run_without_a_failed_step_stopped_in_its_last_step(self):
+        steps = [{"name": "_SLURM_Image_Transfer.py", "status": "DONE"},
+                 {"name": "SLURM_Run_Workflow.py", "status": "CANCELLED"}]
+        self.assertEqual(history._phase_summary("CANCELLED", steps)["failed_phase"], "RUNNING")
 
     def test_cancelled_run_without_steps_has_no_phase(self):
         summary = history._phase_summary("CANCELLED", [])

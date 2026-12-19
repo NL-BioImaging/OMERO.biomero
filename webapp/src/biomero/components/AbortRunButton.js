@@ -17,26 +17,25 @@ const errorText = error => error?.response?.data?.error
  * cancelled (`can_cancel`); the server decides again when the request arrives.
  *
  * @param {string} id - the run's workflow ID
+ * @param {boolean} offered - whether the button shows; keep the component mounted either way, so an open dialog
+ *   and its answer survive a refresh that makes the run no longer cancellable
  * @param {string} label - what to call the run in the button's accessible name
- * @param {Function} onAnswered - called with the outcome after the server answered and the user closed the dialog, so the page refreshes
+ * @param {Function} onAnswered - called with the outcome as soon as the server answered, so the page refreshes
  */
-export default function AbortRunButton({ id, label, onAnswered, ...buttonProps }) {
+export default function AbortRunButton({ id, label, offered = true, onAnswered, ...buttonProps }) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [answer, setAnswer] = useState(null);
-  // The page refreshes when the dialog closes: the button disappears with the answer, so the answer must stay readable.
-  const close = () => {
-    setOpen(false); setAnswer(null); setError(""); setReason("");
-    if (answer) onAnswered?.(answer.outcome);
-  };
+  const close = () => { setOpen(false); setAnswer(null); setError(""); setReason(""); };
   const abort = async () => {
     setBusy(true);
     setError("");
     try {
       const result = await cancelWorkflowRun(id, reason.trim());
       setAnswer(result);
+      onAnswered?.(result.outcome);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -44,7 +43,7 @@ export default function AbortRunButton({ id, label, onAnswered, ...buttonProps }
     }
   };
   return <>
-    <Button {...buttonProps} intent="danger" icon="stop" aria-label={`Abort run ${label}`} onClick={() => setOpen(true)}>Abort</Button>
+    {offered && <Button {...buttonProps} intent="danger" icon="stop" aria-label={`Abort run ${label}`} onClick={() => setOpen(true)}>Abort</Button>}
     <Dialog isOpen={open} onClose={busy ? undefined : close} title="Abort this run?">
       <DialogBody>
         {answer ? <Callout intent={answer.outcome === "finished" ? "warning" : "success"} role="status">{answer.message}</Callout> : <>
@@ -53,7 +52,7 @@ export default function AbortRunButton({ id, label, onAnswered, ...buttonProps }
             This cannot be undone.
           </p>
           <FormGroup label="Reason (optional)" labelFor={`abort-reason-${id}`}
-            helperText="Kept with the run, so its owner can see why it was stopped.">
+            helperText={`Kept with the run, so its owner can see why it was stopped. At most ${REASON_MAX_LENGTH} characters.`}>
             <InputGroup id={`abort-reason-${id}`} value={reason} maxLength={REASON_MAX_LENGTH} disabled={busy}
               onChange={event => setReason(event.target.value)} />
           </FormGroup>

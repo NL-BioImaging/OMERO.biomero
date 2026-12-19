@@ -48,12 +48,8 @@ CANCEL_OUTCOME_STATUS = {
     cancel_outcome.FINISHED: 409,
 }
 CANCEL_OUTCOME_MESSAGES = {
-    # SLURM_Run_Workflow_Batched.py does not check for a cancel when it runs
-    # inline; its batches, each a workflow run of their own, do.
     cancel_outcome.REQUESTED: ("Cancel requested. The run stops at its next step "
-                               "and its Slurm jobs are cancelled. A batched run that "
-                               "runs inline (not detached) does not stop; cancel its "
-                               "batches instead."),
+                               "and its Slurm jobs are cancelled."),
     cancel_outcome.ALREADY_REQUESTED: "Cancel was already requested for this run.",
     cancel_outcome.FINISHED: "This run already finished; there is nothing to cancel.",
 }

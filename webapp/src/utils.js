@@ -133,3 +133,29 @@ export const extractGroups = (htmlContent) => {
 
   return Array.from(new Map(groups.map((group) => [group.id, group])).values());
 };
+
+/**
+ * Run `task(item)` for every item with at most `limit` running at once.
+ * Resolves to the results in input order. Rejects on the first failure and
+ * starts no further task after it, like `Promise.all`.
+ */
+export const mapWithLimit = async (items, limit, task) => {
+  const results = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const index = next++;
+      try {
+        results[index] = await task(items[index], index);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, worker)
+  );
+  return results;
+};

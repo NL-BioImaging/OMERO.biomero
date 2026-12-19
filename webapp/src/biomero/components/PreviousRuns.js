@@ -2,23 +2,13 @@ import React, { useEffect, useState, useRef } from "react";
 import { Breadcrumb, Breadcrumbs, Button, ButtonGroup, Callout, Card, Collapse, Divider, HTMLTable, Icon, InputGroup, Menu, MenuItem, NonIdealState, Popover, Spinner, Tab, Tabs, Tag, Tooltip } from "@blueprintjs/core";
 import { fetchWorkflowHistory, fetchWorkflowHistoryDetail } from "../../apiService";
 import { workflowSearchUrl } from "./HistoryDataPreview";
+import { durationLabel, startedLabel } from "../../shared/historyFormat";
 import HistoryObjectList from "./HistoryObjectList";
 
-const statusIntent = status => ({ DONE: "success", FAILED: "danger", CANCELLED: "warning" }[status] || "primary");
-const startedLabel = value => {
-  const date = new Date(value);
-  return value && !Number.isNaN(date.getTime()) ? date.toLocaleString() : "Start time unavailable";
-};
-export const durationLabel = (started, ended) => {
-  if (!started || !ended) return null;
-  const seconds = Math.floor((new Date(ended) - new Date(started)) / 1000);
-  if (!Number.isFinite(seconds) || seconds < 0) return null;
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-};
+export const statusIntent = status => ({ DONE: "success", FAILED: "danger", CANCELLED: "warning" }[status] || "primary");
+export { durationLabel };
 
-function RunDataTabs({ detail }) {
+export function RunDataTabs({ detail }) {
   const [outputCount, setOutputCount] = useState(`${detail.outputs?.length || 0}${detail.outputs_more ? "+" : ""}`);
   return <Tabs id="history-data" defaultSelectedTabId={detail.form.IDs.length ? "inputs" : "outputs"}>
     {detail.form.IDs.length > 0 && <Tab id="inputs" title="Input data" tagContent={detail.form.IDs.length} tagProps={{ round: true }}

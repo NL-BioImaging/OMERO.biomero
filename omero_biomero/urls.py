@@ -1,7 +1,7 @@
 from django.urls import path
 from . import biomero_views, importer_views, admin_views, analyzer_views
 from .tus_views import TusUploadView
-from . import workflow_history
+from . import import_history, workflow_history
 
 urlpatterns = [
     path('api/analyzer/history/<uuid:workflow_id>/outputs/', workflow_history.workflow_history_outputs,
@@ -10,6 +10,14 @@ urlpatterns = [
          name='workflow_history_list'),
     path('api/analyzer/history/<uuid:workflow_id>/', workflow_history.workflow_history_detail,
          name='workflow_history_detail'),
+    path('api/analyzer/stats/', workflow_history.workflow_history_stats,
+         name='workflow_history_stats'),
+    path('api/analyzer/jobs/', workflow_history.workflow_jobs_list,
+         name='workflow_jobs_list'),
+    path('api/importer/history/', import_history.import_history_list,
+         name='import_history_list'),
+    path('api/importer/history/<uuid:order_uuid>/', import_history.import_history_detail,
+         name='import_history_detail'),
     path("api/dashboard/<str:dashboard>/", biomero_views.refresh_dashboard,
          name="refresh_biomero_dashboard"),
     # Importer URLs

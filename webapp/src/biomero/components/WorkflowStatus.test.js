@@ -7,12 +7,12 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import WorkflowStatus from "./WorkflowStatus";
 import {
-  fetchWorkflowHistory, fetchWorkflowHistoryDetail, fetchWorkflowJobs, fetchWorkflowStats,
+  fetchWorkflowHistory, fetchWorkflowHistoryDetail, fetchWorkflowHistoryLog, fetchWorkflowJobs, fetchWorkflowStats,
 } from "../../apiService";
 import { POLL_INTERVAL_MS } from "../../shared/usePolling";
 
 jest.mock("../../apiService", () => ({
-  fetchWorkflowHistory: jest.fn(), fetchWorkflowHistoryDetail: jest.fn(),
+  fetchWorkflowHistory: jest.fn(), fetchWorkflowHistoryDetail: jest.fn(), fetchWorkflowHistoryLog: jest.fn(),
   fetchWorkflowJobs: jest.fn(), fetchWorkflowStats: jest.fn(),
 }));
 
@@ -35,7 +35,7 @@ const lastParams = () => fetchWorkflowHistory.mock.calls[fetchWorkflowHistory.mo
 
 beforeEach(() => {
   jest.useFakeTimers();
-  [fetchWorkflowHistory, fetchWorkflowHistoryDetail, fetchWorkflowJobs, fetchWorkflowStats].forEach(mock => mock.mockReset());
+  [fetchWorkflowHistory, fetchWorkflowHistoryDetail, fetchWorkflowHistoryLog, fetchWorkflowJobs, fetchWorkflowStats].forEach(mock => mock.mockReset());
   fetchWorkflowStats.mockResolvedValue({ by_workflow: [{ name: "cellpose", version: "v1.2", runs: 3, average_seconds: 300 }],
     per_day: [{ day: "2026-12-01", runs: 3 }], jobs_by_state: [{ state: "COMPLETED", jobs: 3 }] });
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
@@ -202,4 +202,26 @@ test("a running run is refreshed with the light answer and read completely once 
   await act(async () => { jest.advanceTimersByTime(POLL_INTERVAL_MS); });
   await settle();
   expect(fetchWorkflowHistoryDetail.mock.calls.map(call => call[2] || false)).toEqual([false, true, false]);
+});
+
+test("the output of the script that started the run is linked for its owner, the worker log is for administrators only", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run()]));
+  fetchWorkflowHistoryDetail.mockResolvedValue(detail({ script_output: [{ file_id: 88, name: "stdout" }] }));
+  const { unmount } = render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Results of run/ }));
+  await settle();
+  expect(screen.getByRole("link", { name: /stdout/ })).toHaveAttribute("href", "/webclient/get_original_file/88/");
+  expect(screen.queryByRole("button", { name: "Worker log" })).not.toBeInTheDocument();
+  unmount();
+  fetchWorkflowHistoryLog.mockResolvedValue({ available: true, files: [{ name: "biomero.log", text: "run started", truncated: false }] });
+  render(<WorkflowStatus active isAdmin onReuse={jest.fn()} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Results of run/ }));
+  await settle();
+  expect(fetchWorkflowHistoryLog).not.toHaveBeenCalled();
+  userEvent.click(screen.getByRole("button", { name: "Worker log" }));
+  await settle();
+  expect(fetchWorkflowHistoryLog).toHaveBeenCalledWith(ID, expect.any(AbortSignal));
+  expect(screen.getByText("run started")).toBeInTheDocument();
 });

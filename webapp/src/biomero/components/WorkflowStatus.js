@@ -97,7 +97,7 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
         </> : <WorkflowJobs active={active} isAdmin={isAdmin} />}
       </div>
       <Drawer isOpen={Boolean(openId)} onClose={() => setOpenId(null)} title="Run details" size="min(760px, 95%)" style={DRAWER_STYLE}>
-        {openId && <WorkflowRunDetail key={openId} id={openId} onReuse={id => { setOpenId(null); onReuse(id); }} />}
+        {openId && <WorkflowRunDetail key={openId} id={openId} isAdmin={isAdmin} onReuse={id => { setOpenId(null); onReuse(id); }} />}
       </Drawer>
     </div>
   );

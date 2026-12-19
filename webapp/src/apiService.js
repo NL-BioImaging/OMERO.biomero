@@ -73,6 +73,13 @@ export const fetchImportHistory = (params, signal) =>
 export const fetchImportHistoryDetail = (uuid, signal) =>
   apiRequest(`${getDjangoConstants().urls.import_history}${encodeURIComponent(uuid)}/`, "GET", null, { signal });
 
+// Bounded log excerpts for administrators: the importer's files of one order, the worker's lines of one run.
+export const fetchImportHistoryLog = (uuid, signal) =>
+  apiRequest(`${getDjangoConstants().urls.import_history}${encodeURIComponent(uuid)}/log/`, "GET", null, { signal });
+
+export const fetchWorkflowHistoryLog = (id, signal) =>
+  apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/log/`, "GET", null, { signal });
+
 // `light` asks for status, steps and phase only: what changes while a run is running.
 export const fetchWorkflowHistoryDetail = (id, signal, light = false) =>
   apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/`,

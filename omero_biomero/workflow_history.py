@@ -18,7 +18,11 @@ from eventsourcing.application import AggregateNotFoundError
 from omeroweb.webclient.decorators import login_required
 from sqlalchemy import select, or_, cast, String, func, extract
 
-from .utils import HistoryParameterError, history_date_clause, parse_history_filters
+from .settings import WORKER_LOGS_PATH
+from .utils import (
+    HistoryParameterError, LOG_FILE_MAX_BYTES, history_date_clause, log_folder, log_lines_for_run,
+    matching_log_files, parse_history_filters,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +34,11 @@ WORKFLOW_STATUS_FILTERS = {'all': None, 'active': 'active', 'done': (wfs.DONE,),
 # The result import attaches each Slurm job log under NSCREATED + this suffix.
 SLURM_LOG_NAMESPACE_SUFFIX = '/SLURM/SLURM_GET_RESULTS'
 SLURM_LOG_LIMIT = 20
+# The worker logs every run on its logger biomero.detached.<workflow UUID>; the file rotates to biomero.log.<n>.
+WORKER_LOG_NAME = re.compile(r'biomero\.log(\.\d+)?')
+# The launcher script's output that OMERO keeps with its script job (see _script_output).
+SCRIPT_STDOUT, SCRIPT_STDERR = 'stdout', 'stderr'
+SCRIPT_JOB_SLACK_MS = 120 * 1000
 # Rows the statistics return: the most used workflow versions, and the latest days.
 STATS_ROWS = 20
 STATS_DAYS = 90
@@ -468,6 +477,53 @@ def _slurm_logs(conn, workflow_id):
             if not (row[1].val.startswith('metadata_') and row[1].val.endswith('.csv'))]
 
 
+def _script_output(conn, run):
+    """The launcher script's stdout and stderr that OMERO keeps with its script job.
+
+    A detached run only starts in that job, so the output is brief, but it holds the validation
+    and queueing messages. The job is found by owner and time, then confirmed by the run's ID in its
+    output, so the user only gets a link to the job that started this run.
+    """
+    from omero.rtypes import rtime
+    from omero.sys import ParametersI
+    created_ms = int(run.created_on.timestamp() * 1000)
+    params = ParametersI()
+    params.addLong('owner', run.user)
+    params.add('start', rtime(created_ms - SCRIPT_JOB_SLACK_MS))
+    params.add('end', rtime(created_ms + SCRIPT_JOB_SLACK_MS))
+    params.addString('stdout', SCRIPT_STDOUT)
+    params.addString('stderr', SCRIPT_STDERR)
+    params.page(0, SLURM_LOG_LIMIT)
+    try:
+        rows = conn.getQueryService().projection(
+            'SELECT job.id, file.id, file.name FROM Job job JOIN job.originalFileLinks link JOIN link.child file '
+            'WHERE job.details.owner.id = :owner AND job.started <= :end AND job.finished >= :start '
+            'AND file.name IN (:stdout, :stderr) ORDER BY job.started DESC, file.name DESC',
+            params, conn.SERVICE_OPTS)
+        files_by_job = {}
+        for job_id, file_id, name in ((row[0].val, row[1].val, row[2].val) for row in rows):
+            files_by_job.setdefault(job_id, []).append({'file_id': file_id, 'name': name})
+        for files in files_by_job.values():
+            stdout = next((item for item in files if item['name'] == SCRIPT_STDOUT), None)
+            if stdout and str(run.id) in _stored_file_tail(conn, stdout['file_id']):
+                return files
+    except Exception:
+        logger.exception('Could not look up the script output of a run')
+    return []
+
+
+def _stored_file_tail(conn, file_id):
+    """The last bytes of a file stored in OMERO, read with the user's own session."""
+    store = conn.createRawFileStore()
+    try:
+        store.setFileId(file_id, conn.SERVICE_OPTS)
+        size = store.size()
+        tail = store.read(max(0, size - LOG_FILE_MAX_BYTES), min(size, LOG_FILE_MAX_BYTES))
+        return tail.decode('utf-8', errors='replace')
+    finally:
+        store.close()
+
+
 @login_required()
 @require_GET
 def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
@@ -496,13 +552,10 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
                     table.c.group == run.group)).scalar_one_or_none() or 'UNKNOWN'
             config['ended'] = None
             config['error'] = None
-            from biomero.eventsourcing import WorkflowRun
-            for stored in tracker.recorder.select_events(run.id, desc=True):
-                event = tracker.mapper.to_domain_event(stored)
-                if isinstance(event, (WorkflowRun.WorkflowCompleted, WorkflowRun.WorkflowFailed)):
-                    config['ended'] = event.timestamp
-                    config['error'] = getattr(event, 'error_message', None)
-                    break
+            event = _final_event(tracker, run)
+            if event is not None:
+                config['ended'] = event.timestamp
+                config['error'] = getattr(event, 'error_message', None)
             config['steps'] = _steps(tracker, tasks)
             config.update(_phase_summary(config['status'], config['steps']))
             _close_steps(config['status'], config['steps'])
@@ -511,6 +564,7 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
                 return JsonResponse({key: config[key] for key in (
                     'workflow_id', 'status', 'ended', 'error', 'steps', 'phases', 'phase', 'failed_phase')})
             config['logs'] = _slurm_logs(conn, run.id)
+            config['script_output'] = _script_output(conn, run)
             try:
                 config['inputs'] = _inputs(conn, config) if config['form']['IDs'] else []
                 config['inputs_available'] = len(config['inputs']) == len(config['form']['IDs'])
@@ -709,3 +763,54 @@ def workflow_jobs_list(request, conn=None, **kwargs):
     except Exception:
         logger.exception('Could not list Slurm jobs')
         return JsonResponse({'error': 'Slurm jobs are unavailable.'}, status=503)
+
+
+def _final_event(tracker, run):
+    """The event that completed or failed the run, or None while it is not final."""
+    from biomero.eventsourcing import WorkflowRun
+    for stored in tracker.recorder.select_events(run.id, desc=True):
+        event = tracker.mapper.to_domain_event(stored)
+        if isinstance(event, (WorkflowRun.WorkflowCompleted, WorkflowRun.WorkflowFailed)):
+            return event
+    return None
+
+
+def _worker_log_excerpt(workflow_id, started, ended):
+    """The worker's log lines about one run, from the part of the log that covers its time.
+
+    Args:
+        workflow_id (str): The run's UUID.
+        started (datetime): When the run was created.
+        ended (Optional[datetime]): When the run completed or failed, or None while it may still log.
+
+    Returns:
+        Optional[list]: One entry with the lines, or None when no log folder is available.
+    """
+    folder = log_folder(WORKER_LOGS_PATH, 'BIOMERO_WORKER_LOGS_PATH')
+    if folder is None:
+        return None
+    files = matching_log_files(folder, WORKER_LOG_NAME)
+    found = log_lines_for_run([path for _, path in files], workflow_id, started, ended)
+    logger.debug(f'Read the worker log lines of workflow {workflow_id} from {len(files)} files')
+    return [{'name': 'biomero.log', 'text': found.text, 'truncated': found.truncated,
+             'limited': found.limited, 'searched': found.searched}]
+
+
+@login_required()
+@require_GET
+def workflow_history_log(request, workflow_id, conn=None, **kwargs):
+    """A bounded plain-text excerpt of the worker log for one run; administrators only."""
+    if not conn.isAdmin():
+        logger.warning('Refused the workflow log excerpt for a member')
+        return JsonResponse({'error': 'Only administrators can read logs.'}, status=403)
+    try:
+        with history_tracker() as tracker:
+            run = tracker.repository.get(UUID(str(workflow_id)))
+            final = _final_event(tracker, run)
+        files = _worker_log_excerpt(str(workflow_id), run.created_on, final.timestamp if final else None)
+        return JsonResponse({'available': files is not None, 'files': files or []})
+    except AggregateNotFoundError:
+        return JsonResponse({'error': 'Run not found.'}, status=404)
+    except Exception:
+        logger.exception('Could not read the worker log')
+        return JsonResponse({'error': 'Logs are unavailable.'}, status=503)

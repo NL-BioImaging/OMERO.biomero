@@ -78,7 +78,7 @@ export default function ImportMonitor({ active, isAdmin }) {
           emptyText="No imports match these filters. Try a wider date range." onPage={changeFilters} />
       </div>
       <Drawer isOpen={Boolean(openUuid)} onClose={() => setOpenUuid(null)} title="Import details" size="min(560px, 90%)" style={{ top: 35 }}>
-        {openUuid && <ImportDetail key={openUuid} uuid={openUuid} />}
+        {openUuid && <ImportDetail key={openUuid} uuid={openUuid} isAdmin={isAdmin} />}
       </Drawer>
     </div>
   );

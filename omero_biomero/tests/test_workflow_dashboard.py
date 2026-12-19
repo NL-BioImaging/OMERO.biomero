@@ -352,9 +352,17 @@ class WorkflowDetailTests(SimpleTestCase):
             [SimpleNamespace(val=9), SimpleNamespace(val="slurm_77.log")]]
         _, data = self.detail(run, conn)
         self.assertEqual(data["logs"], [{"file_id": 9, "name": "slurm_77.log"}])
-        query, params, _ = conn.getQueryService.return_value.projection.call_args.args
+        query, params, _ = conn.getQueryService.return_value.projection.call_args_list[0].args
         self.assertIn("ann.description LIKE :description", query)
         self.assertEqual(params.map["description"].val, f"%(Workflow {run.id})")
+
+    def test_detail_carries_the_script_output_links(self):
+        run = self.record_run()
+        output = [{"file_id": 4, "name": "stdout"}]
+        with patch.object(history, "_script_output", return_value=output) as lookup:
+            _, data = self.detail(run, session())
+        self.assertEqual(data["script_output"], output)
+        self.assertEqual(lookup.call_args.args[1].id, run.id)
 
     def test_a_failing_log_lookup_does_not_block_the_detail(self):
         run = self.record_run()

@@ -288,8 +288,8 @@ class WorkflowDetailTests(SimpleTestCase):
         self.assertEqual((step["status"], failed_phase), ("FAILED", "RUNNING"))
 
     def test_a_failed_run_keeps_a_failed_task_failed_whatever_its_status(self):
-        step, _ = self.stopped_step("FAILED", "CANCELLED", "CANCELLED")
-        self.assertEqual(step["status"], "FAILED")
+        step, failed_phase = self.stopped_step("FAILED", "CANCELLED", "CANCELLED")
+        self.assertEqual((step["status"], failed_phase), ("FAILED", "RUNNING"))
 
     def test_failed_run_reports_steps_with_slurm_job_phase_and_error(self):
         run = self.record_run()

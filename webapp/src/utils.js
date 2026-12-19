@@ -107,7 +107,7 @@ export const transformStructure = (data) => {
   (data.plates || []).forEach((plate) => {
     items[`plate-${plate.id}`] = {
       index: `plate-${plate.id}`,
-      isFolder: plate.childCount > 0,
+      isFolder: true,
       children: [], // Add children here if applicable
       data: plate.name,
       childCount: plate.childCount,

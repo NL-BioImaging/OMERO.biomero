@@ -150,3 +150,21 @@ test("a plate input picker says datasets cannot be selected without calling it a
     message: "Datasets cannot be selected here. Select a plate.",
   }));
 });
+
+test("reopening shows the confirmed containers selected", () => {
+  const { updateState } = renderPicker({ confirmedItems: [{ index: "dataset-54", data: "Workshop cells" }] });
+
+  expect(updateState).toHaveBeenCalledWith({ omeroFileTreeSelection: ["dataset-54"] });
+});
+
+test("names a confirmed container that is no longer in the tree", () => {
+  renderPicker({ treeData: {}, selection: ["dataset-99"], confirmedItems: [{ index: "dataset-99", data: "Moved away" }] });
+
+  expect(screen.getByText("Selected: Moved away")).toBeInTheDocument();
+});
+
+test("without confirmed items opening keeps the selection as it is", () => {
+  const { updateState } = renderPicker();
+
+  expect(updateState).not.toHaveBeenCalled();
+});

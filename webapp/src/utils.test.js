@@ -16,3 +16,9 @@ test("top-level OMERO sources use character-aware alphabetical order", () => {
   ]);
   expect(codePointNameCompare("+AnalysisWorkspaces", "~AnalysisSettings")).toBeLessThan(0);
 });
+
+test("a top-level plate without plate acquisitions can still be expanded", () => {
+  const tree = transformStructure({ plates: [{ id: 5, name: "384-well", childCount: 0 }] });
+
+  expect(tree["plate-5"].isFolder).toBe(true);
+});

@@ -531,6 +531,9 @@ const WorkflowOutput = ({ onSelectionChange, plateMode = false }) => {
   const selectedContainerId = plateMode ? state.formData.selectedScreenId : state.formData.selectedDatasetId;
   const containerCategory = plateMode ? "screens" : "datasets";
   const containerType = plateMode ? "screen" : "dataset";
+  const confirmedContainer = selectedContainerId
+    ? [{ index: `${containerType}-${selectedContainerId}`, data: selectedContainers?.[0] }]
+    : [];
   const inputParentNode = useMemo(() => {
     const inputId = state.formData?.IDs?.[0];
     if (!inputId || !state.omeroFileTreeData) return null;
@@ -674,6 +677,7 @@ const WorkflowOutput = ({ onSelectionChange, plateMode = false }) => {
                 )}
                 onChange={handleContainerChange}
                 multiSelect={false}
+                confirmedItems={confirmedContainer}
                 intent={hasOutputSelection ? "" : "danger"}
                 allowedCategories={[containerCategory]}
                 tagProps={(val) => {

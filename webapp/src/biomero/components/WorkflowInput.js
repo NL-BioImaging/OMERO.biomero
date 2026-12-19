@@ -619,21 +619,16 @@ const WorkflowInput = () => {
                 return;
               }
               // Tree selection — datasets are node keys like "dataset-123"
-              const inputDatasets = datasets
-                .map((dataset) => state.omeroFileTreeData[dataset])
-                .filter(Boolean);
+              // The picker starts from the confirmed set, so the result replaces it;
+              // a confirmed container missing from the tree keeps its object.
+              const confirmedByKey = new Map(state.inputDatasets.map((item) => [item.index, item]));
               updateState({
-                inputDatasets: [
-                  // Adding, keep unique by index
-                  ...new Map(
-                    [...state.inputDatasets, ...inputDatasets].map((item) => [
-                      item.index,
-                      item,
-                    ])
-                  ).values(),
-                ],
+                inputDatasets: datasets
+                  .map((key) => confirmedByKey.get(key) || state.omeroFileTreeData[key])
+                  .filter(Boolean),
               });
             }}
+            confirmedItems={state.inputDatasets}
             multiSelect={true}
             allowedCategories={["datasets", "plates"]}
             selectionHint={DATASET_SELECTION_HINT}
@@ -668,6 +663,7 @@ const WorkflowInput = () => {
               }
             }}
             multiSelect={false}
+            confirmedItems={selectedPlate ? [selectedPlate] : []}
             allowedCategories={["plates"]}
           />
         )}

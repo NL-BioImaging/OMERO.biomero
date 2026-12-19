@@ -230,7 +230,7 @@ const PlateWorkflowInput = () => {
                         const key = `plate-${plate.id}`;
                         extraNodes[key] = {
                           index: key,
-                          isFolder: false,
+                          isFolder: true,
                           children: [],
                           childCount: plate.childCount || 0,
                           data: plate.name,
@@ -262,11 +262,13 @@ const PlateWorkflowInput = () => {
               }
 
               const allNodes = { ...state.omeroFileTreeData, ...extraNodes };
-              const resolvedPlates = plateIds.map((p) => allNodes[p]).filter(Boolean);
-              // Merge with existing selection, deduplicate by id
-              const merged = [...selectedPlates, ...resolvedPlates];
+              // The picker starts from the confirmed plates, so the result replaces them;
+              // a confirmed plate missing from the tree keeps its object.
+              const resolvedPlates = plateIds
+                .map((p) => allNodes[p] || selectedPlates.find((plate) => plate.index === p))
+                .filter(Boolean);
               updateWIS({
-                selectedPlates: merged.filter(
+                selectedPlates: resolvedPlates.filter(
                   (plate, idx, arr) => arr.findIndex((p) => p.id === plate.id) === idx
                 ),
               });
@@ -277,6 +279,7 @@ const PlateWorkflowInput = () => {
             }
           }}
           multiSelect={true}
+          confirmedItems={selectedPlates}
           allowedCategories={["plates", "screens"]}
           onClear={() => {
             updateWIS({ selectedPlates: [] });

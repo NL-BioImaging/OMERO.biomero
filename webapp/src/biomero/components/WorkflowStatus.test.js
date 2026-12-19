@@ -148,6 +148,21 @@ test("a failed run explains what went wrong, folds the raw error and offers to r
   expect(onReuse).toHaveBeenCalledWith(ID);
 });
 
+test("a job without a state shows a dash instead of an empty tag", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run()]));
+  fetchWorkflowHistoryDetail.mockResolvedValue(detail({
+    steps: [{ task_id: "t1", name: "cellpose", version: "v1.2", status: "DONE", started: "2026-12-01T10:00:00Z",
+      ended: "2026-12-01T10:04:00Z", error: null, jobs: [{ slurm_job_id: "5151", state: null, progress: null }] }],
+  }));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Results of run/ }));
+  await settle();
+  const cell = screen.getByText("5151").closest("div");
+  expect(cell).toHaveTextContent("5151 -");
+  expect(cell.querySelector(".bp3-tag, .bp4-tag")).toBeNull();
+});
+
 test("statistics load only once they are opened", async () => {
   fetchWorkflowHistory.mockResolvedValue(page([run()]));
   render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);

@@ -43,7 +43,7 @@ function StepsTable({ steps }) {
       <td className="whitespace-nowrap">{durationLabel(step.started, step.ended) || "-"}</td>
       <td className="whitespace-nowrap">{step.jobs.length ? step.jobs.map(job => <div key={job.slurm_job_id}>
         <span className="font-mono">{job.slurm_job_id}</span>{" "}
-        <Tag minimal round intent={statusIntent(job.state)}>{job.state}</Tag>{job.progress ? ` ${job.progress}` : ""}</div>) : "-"}</td>
+        {job.state ? <Tag minimal round intent={statusIntent(job.state)}>{job.state}</Tag> : "-"}{job.progress ? ` ${job.progress}` : ""}</div>) : "-"}</td>
     </tr>)}</tbody>
   </HTMLTable></div>;
 }

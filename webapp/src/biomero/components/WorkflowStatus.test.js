@@ -147,6 +147,28 @@ test("a failed run explains what went wrong, folds the raw error and offers to r
   expect(onReuse).toHaveBeenCalledWith(ID);
 });
 
+test("a run that produced no images explains how to get an output, keeps the raw text and offers to reuse the settings", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run({ status: "FAILED" })]));
+  fetchWorkflowHistoryDetail.mockResolvedValue(detail({
+    status: "FAILED", phase: "RETRIEVING", failed_phase: "RETRIEVING",
+    steps: [{ task_id: "t1", name: "SLURM_Import_Results.py", version: null, status: "FAILED", started: "2026-12-01T10:00:00Z",
+      ended: "2026-12-01T10:04:00Z", jobs: [],
+      error: "Import failed: No image results found to import and no other output was requested; results preserved" }],
+  }));
+  const onReuse = jest.fn();
+  render(<WorkflowStatus active isAdmin={false} onReuse={onReuse} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+  await settle();
+  expect(screen.getByText(/produced no images, and images were the only output you asked for/)).toBeInTheDocument();
+  expect(screen.getByText(/Measurement Tables or Individual file annotations/)).toBeInTheDocument();
+  expect(screen.queryByText(/could not be brought back/)).not.toBeInTheDocument();
+  userEvent.click(screen.getByRole("button", { name: "Details" }));
+  expect(screen.getByText(/No image results found to import/, { selector: "pre" })).toBeVisible();
+  userEvent.click(screen.getByRole("button", { name: "Reuse settings" }));
+  expect(onReuse).toHaveBeenCalledWith(ID);
+});
+
 test("a job without a state shows a dash instead of an empty tag", async () => {
   fetchWorkflowHistory.mockResolvedValue(page([run()]));
   fetchWorkflowHistoryDetail.mockResolvedValue(detail({

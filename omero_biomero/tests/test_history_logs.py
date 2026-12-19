@@ -203,7 +203,7 @@ class TimeRangeLogTests(LogFolderCase):
         """Timestamped minutes, then a long stretch of lines with no timestamp, then timestamped minutes."""
         with open(self.folder / "app.logs", "w", encoding="utf-8") as log_file:
             for number in range(head):
-                log_file.write(stamp(minutes(number), "filler"))
+                log_file.write(stamp(minutes(number), f"NEEDLE {number}" if number in wanted else "filler"))
             for _ in range(stretch_bytes // 100):
                 log_file.write("    continuation of a long entry " + "c" * 70 + "\n")
             for number in range(head, head + tail):
@@ -224,15 +224,41 @@ class TimeRangeLogTests(LogFolderCase):
         with patch.object(utils, "LOG_PROBE_BYTES", 2_000), patch.object(utils, "LOG_FORWARD_BYTES", 8_000), \
                 patch.object(utils, "LOG_SCAN_MAX_BYTES", 5_000):
             found = self.search(["app.logs"], 254, 257)
+            with open(self.folder / "app.logs", "rb") as log_file:
+                reliable = utils._seek_to_time(log_file, (self.folder / "app.logs").stat().st_size, minutes(249))[1]
         self.assertEqual([line.split()[-1] for line in found.text.splitlines()], ["255"])
+        self.assertTrue(reliable)
         self.assertFalse(found.limited)
 
-    def test_a_run_before_the_tail_that_could_be_read_is_reported_as_limited(self):
+    def test_an_early_run_before_a_long_untimed_stretch_is_still_found(self):
         self.write_with_untimed_stretch(300_000, wanted={30, 255})
         with patch.object(utils, "LOG_SCAN_MAX_BYTES", 50_000), patch.object(utils, "LOG_PROBE_BYTES", 2_000), \
                 patch.object(utils, "LOG_FORWARD_BYTES", 8_000):
             found = self.search(["app.logs"], 29, 31)
-        self.assertEqual((found.text, found.limited), ("", True))
+        self.assertEqual([line.split()[-1] for line in found.text.splitlines()], ["30"])
+
+    def test_a_run_in_the_unread_middle_of_the_file_is_reported_as_limited(self):
+        self.write_with_untimed_stretch(300_000, wanted={150, 255}, head=400, tail=60)
+        with patch.object(utils, "LOG_SCAN_MAX_BYTES", 12_000), patch.object(utils, "LOG_PROBE_BYTES", 2_000), \
+                patch.object(utils, "LOG_FORWARD_BYTES", 8_000):
+            found = self.search(["app.logs"], 149, 151)
+        self.assertTrue(found.limited)
+
+    def test_the_tail_read_stops_at_the_end_of_the_runs_time_range(self):
+        self.write_with_untimed_stretch(300_000, wanted={255, 290}, tail=100)
+        with patch.object(utils, "LOG_SCAN_MAX_BYTES", 50_000), patch.object(utils, "LOG_PROBE_BYTES", 2_000), \
+                patch.object(utils, "LOG_FORWARD_BYTES", 8_000):
+            found = self.search(["app.logs"], 254, 256)
+        self.assertEqual([line.split()[-1] for line in found.text.splitlines()], ["255"])
+
+    def test_a_probe_in_an_untimed_stretch_reads_on_to_the_next_timestamp_within_the_bound(self):
+        self.write_with_untimed_stretch(6_000, wanted=set())
+        stretch_middle = 200 * len(stamp(minutes(0), "filler")) + 3_000
+        with patch.object(utils, "LOG_PROBE_BYTES", 2_000), patch.object(utils, "LOG_FORWARD_BYTES", 8_000), \
+                open(self.folder / "app.logs", "rb") as log_file:
+            self.assertEqual(utils._first_time_from(log_file, stretch_middle), minutes(200).replace(microsecond=123000))
+            with patch.object(utils, "LOG_FORWARD_BYTES", 2_500):
+                self.assertIsNone(utils._first_time_from(log_file, stretch_middle))
 
     def test_a_file_without_any_timestamp_finds_nothing_and_is_reported_as_limited(self):
         self.write("app.logs", "".join(f"plain NEEDLE line {number}\n" for number in range(500)))

@@ -199,6 +199,47 @@ class TimeRangeLogTests(LogFolderCase):
             found = self.search(["biomero.log"], 1, 3)
         self.assertEqual(found.text.splitlines(), [stamp(minutes(2), "NEEDLE short").strip()])
 
+    def write_with_untimed_stretch(self, stretch_bytes, wanted, head=200, tail=60):
+        """Timestamped minutes, then a long stretch of lines with no timestamp, then timestamped minutes."""
+        with open(self.folder / "app.logs", "w", encoding="utf-8") as log_file:
+            for number in range(head):
+                log_file.write(stamp(minutes(number), "filler"))
+            for _ in range(stretch_bytes // 100):
+                log_file.write("    continuation of a long entry " + "c" * 70 + "\n")
+            for number in range(head, head + tail):
+                log_file.write(stamp(minutes(number), f"NEEDLE {number}" if number in wanted else "filler"))
+
+    def test_recent_lines_are_found_after_a_long_stretch_without_timestamps(self):
+        self.write_with_untimed_stretch(300_000, wanted={255, 256})
+        size = (self.folder / "app.logs").stat().st_size
+        with patch.object(utils, "LOG_SCAN_MAX_BYTES", 50_000), patch.object(utils, "LOG_PROBE_BYTES", 2_000), \
+                patch.object(utils, "LOG_FORWARD_BYTES", 8_000):
+            self.assertGreater(size, 6 * utils.LOG_SCAN_MAX_BYTES)
+            found = self.search(["app.logs"], 254, 257)
+        self.assertEqual([line.split()[-1] for line in found.text.splitlines()], ["255", "256"])
+        self.assertFalse(found.limited)
+
+    def test_a_short_stretch_without_timestamps_is_read_past_to_the_next_timestamp(self):
+        self.write_with_untimed_stretch(6_000, wanted={30, 255}, head=200)
+        with patch.object(utils, "LOG_PROBE_BYTES", 2_000), patch.object(utils, "LOG_FORWARD_BYTES", 8_000), \
+                patch.object(utils, "LOG_SCAN_MAX_BYTES", 5_000):
+            found = self.search(["app.logs"], 254, 257)
+        self.assertEqual([line.split()[-1] for line in found.text.splitlines()], ["255"])
+        self.assertFalse(found.limited)
+
+    def test_a_run_before_the_tail_that_could_be_read_is_reported_as_limited(self):
+        self.write_with_untimed_stretch(300_000, wanted={30, 255})
+        with patch.object(utils, "LOG_SCAN_MAX_BYTES", 50_000), patch.object(utils, "LOG_PROBE_BYTES", 2_000), \
+                patch.object(utils, "LOG_FORWARD_BYTES", 8_000):
+            found = self.search(["app.logs"], 29, 31)
+        self.assertEqual((found.text, found.limited), ("", True))
+
+    def test_a_file_without_any_timestamp_finds_nothing_and_is_reported_as_limited(self):
+        self.write("app.logs", "".join(f"plain NEEDLE line {number}\n" for number in range(500)))
+        with patch.object(utils, "LOG_PROBE_BYTES", 1_000), patch.object(utils, "LOG_FORWARD_BYTES", 4_000):
+            found = self.search(["app.logs"], 0, 10)
+        self.assertEqual((found.text, found.limited), ("", True))
+
     def test_collected_lines_are_capped_to_the_most_recent(self):
         self.write_minutes("biomero.log", 0, 50, wanted=set(range(50)), filler="y" * 100)
         with patch.object(utils, "LOG_FILE_MAX_BYTES", 300):

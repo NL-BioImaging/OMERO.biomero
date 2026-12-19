@@ -424,6 +424,8 @@ LOG_FILE_MAX_BYTES = 256 * 1024
 LOG_MAX_FILES = 20
 LOG_SCAN_MAX_BYTES = 32 * 1024 * 1024
 LOG_PROBE_BYTES = 64 * 1024
+# How far a probe that holds no timestamp reads on to find the next timestamped line.
+LOG_FORWARD_BYTES = 1024 * 1024
 LOG_TIME_SLACK = timedelta(minutes=5)
 # Both the worker log and the importer log start each line with e.g. "2026-12-19 00:42:29,271".
 LOG_LINE_TIME = re.compile(rb"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})[,.](\d{3})")
@@ -524,26 +526,33 @@ def _line_time(line):
 
 
 def _first_time_from(log_file, offset):
-    """The time of the first timestamped line that starts at or after the offset, within one probe."""
-    log_file.seek(offset)
-    block = log_file.read(LOG_PROBE_BYTES)
-    lines = block.split(b"\n")
-    for line in lines[1:] if offset else lines:
-        moment = _line_time(line)
-        if moment is not None:
-            return moment
+    """The time of the first timestamped line that starts at or after the offset.
+
+    One probe is read first. A probe without a timestamp (a long stretch of continuation lines) reads on,
+    up to LOG_FORWARD_BYTES, to find the next timestamped line; None when there is none within that bound.
+    """
+    for limit in (LOG_PROBE_BYTES, LOG_FORWARD_BYTES):
+        log_file.seek(offset)
+        lines = log_file.read(limit).split(b"\n")
+        for line in lines[1:] if offset else lines:
+            moment = _line_time(line)
+            if moment is not None:
+                return moment
     return None
 
 
 def _last_time(log_file, size):
-    """The time of the last timestamped line in the final probe of the file."""
-    start = max(0, size - LOG_PROBE_BYTES)
-    log_file.seek(start)
-    lines = log_file.read(LOG_PROBE_BYTES).split(b"\n")
-    for line in reversed(lines[1:] if start else lines):
-        moment = _line_time(line)
-        if moment is not None:
-            return moment
+    """The time of the last timestamped line near the end of the file (within LOG_FORWARD_BYTES), or None."""
+    for limit in (LOG_PROBE_BYTES, LOG_FORWARD_BYTES):
+        start = max(0, size - limit)
+        log_file.seek(start)
+        lines = log_file.read(limit).split(b"\n")
+        for line in reversed(lines[1:] if start else lines):
+            moment = _line_time(line)
+            if moment is not None:
+                return moment
+        if start == 0:
+            break
     return None
 
 
@@ -551,21 +560,31 @@ def _seek_to_time(log_file, size, wanted):
     """Move to just before the first line at or after the wanted time, by binary search on line times.
 
     Each step reads one probe, so a file of any size costs a few dozen small reads. Lines are assumed to be
-    in time order, as a log is written.
+    in time order, as a log is written. A probe whose surroundings hold no timestamp says nothing about
+    where the time is; the search then assumes the later half (recent items are the common case) and the
+    result is flagged as uncertain, so the caller falls back to reading the tail of the file.
+
+    Returns:
+        bool: True when every step was decided by a timestamp, False when the position is a guess.
     """
     low, high = 0, size
+    reliable = True
     for _ in range(64):
         if high - low <= LOG_PROBE_BYTES:
             break
         middle = (low + high) // 2
         moment = _first_time_from(log_file, middle)
-        if moment is None or moment >= wanted:
+        if moment is None:
+            reliable = False
+            low = middle
+        elif moment >= wanted:
             high = middle
         else:
             low = middle
     log_file.seek(low)
     if low:
         log_file.readline(LOG_PROBE_BYTES)  # the rest of the line that low points into
+    return reliable
 
 
 def log_lines_for_run(paths, needle, start, end=None):
@@ -573,7 +592,8 @@ def log_lines_for_run(paths, needle, start, end=None):
 
     The files are chosen by the time span their lines cover, newest file first in `paths`, and each is
     entered at the start time by binary search, so an old item is found without reading everything before
-    it. Reading stops at the end time (unknown for an unfinished item), after LOG_SCAN_MAX_BYTES in total,
+    it. Where a stretch of the file has no timestamps to steer by, the end of the file is read instead,
+    within the budget. Reading stops at the end time (unknown for an unfinished item), after LOG_SCAN_MAX_BYTES in total,
     and the result is capped at LOG_FILE_MAX_BYTES.
 
     Args:
@@ -605,9 +625,15 @@ def log_lines_for_run(paths, needle, start, end=None):
         if budget <= 0:
             limited = True
             break
+        tail_start = 0
         with open(path, "rb") as log_file:
-            _seek_to_time(log_file, size, window_start)
-            in_range = False
+            if not _seek_to_time(log_file, size, window_start):
+                # No timestamps to steer by in parts of this file: read the last of it that the budget allows.
+                tail_start = max(0, size - budget)
+                log_file.seek(tail_start)
+                if tail_start:
+                    log_file.readline(LOG_PROBE_BYTES)
+            in_range, first_seen = False, None
             while budget > 0:
                 raw = log_file.readline(LOG_PROBE_BYTES)
                 if not raw:
@@ -621,6 +647,8 @@ def log_lines_for_run(paths, needle, start, end=None):
                         break
                 moment = _line_time(raw)
                 if moment is not None:
+                    if first_seen is None:
+                        first_seen = moment
                     if window_end is not None and moment > window_end:
                         break
                     in_range = moment >= window_start
@@ -628,6 +656,8 @@ def log_lines_for_run(paths, needle, start, end=None):
                     lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
             else:
                 limited = True
+            if tail_start and (first_seen is None or first_seen > window_start):
+                limited = True  # the item may have started before the part of the file that was read
     joined, truncated = "\n".join(lines), False
     if len(joined) > LOG_FILE_MAX_BYTES:
         joined, truncated = joined[-LOG_FILE_MAX_BYTES:], True

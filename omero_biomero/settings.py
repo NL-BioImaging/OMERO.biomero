@@ -51,6 +51,11 @@ FOLDER_EXTENSIONS_NON_BROWSABLE = [
 ]
 BASE_DIR = os.getenv("IMPORT_MOUNT_PATH", "/data")
 
+# Folders that symbolic links inside a user's import folder may point to,
+# separated by os.pathsep (":" on Linux). Empty: links must stay inside the
+# user's folder. Parsed by utils.parse_allowed_import_roots.
+ALLOWED_IMPORT_ROOTS = os.getenv("ALLOWED_IMPORT_ROOTS", "")
+
 CONFIG_FILE_PATH = os.path.expanduser(
     os.getenv("OMERO_BIOMERO_CONFIG_FILE", "~/.biomero/biomero-config.json")
 )

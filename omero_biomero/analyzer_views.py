@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+from urllib.parse import urlsplit
 from django.core.cache import cache
 
 
@@ -16,7 +17,10 @@ from omero.rtypes import unwrap, rbool, wrap, rlong, rlist
 import omero.model
 
 from biomero.detached import detached_mode_enabled
-from .config_validation import UI_ALLOW_DANGEROUS_JOBS, UI_MAX_BATCH_JOBS
+from .config_validation import (
+    MAX_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS, UI_ALLOW_DANGEROUS_JOBS,
+    UI_DESCRIPTOR_LOOKUP_TIMEOUT, UI_MAX_BATCH_JOBS, valid_repository,
+)
 from .utils import parse_bool_env
 
 logger = logging.getLogger(__name__)
@@ -25,6 +29,10 @@ logger = logging.getLogger(__name__)
 # Built-in batch limits, matching the web form when [UI] does not set them.
 DEFAULT_MAX_BATCH_JOBS = 100
 SAFE_MAX_BATCH_JOBS = 10
+# Seconds the web waits for a descriptor from GitHub when [UI] does not set it.
+DEFAULT_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS = 5
+# Start of the biomero core messages that are safe and useful to show.
+SHOWN_DESCRIPTOR_ERRORS = ("No descriptor file found", "GitHub rate limit exceeded")
 
 
 def batch_job_limit() -> int:
@@ -48,6 +56,78 @@ def batch_job_limit() -> int:
     except Exception as exc:
         logger.warning(f"Could not read the batch job limit: {exc}")
         return SAFE_MAX_BATCH_JOBS
+
+
+def descriptor_lookup_timeout() -> int:
+    """Return the seconds a web request waits for a descriptor from GitHub.
+
+    Returns:
+        The [UI] descriptor_lookup_timeout, or the default when it is blank,
+        unreadable or out of range.
+    """
+    try:
+        configured = SlurmClient.load_config().get(
+            "UI", UI_DESCRIPTOR_LOOKUP_TIMEOUT, fallback="").strip()
+        seconds = int(configured) if configured else DEFAULT_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS
+        if 1 <= seconds <= MAX_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS:
+            return seconds
+        raise ValueError(f"{seconds} is out of range")
+    except Exception as exc:
+        logger.warning(f"Using the default descriptor lookup timeout: {exc}")
+        return DEFAULT_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS
+
+
+def web_descriptor_lookup(sc: SlurmClient, workflow_or_url: str) -> dict:
+    """Fetch a workflow descriptor for a web request: a short wait, no retries.
+
+    On failure the callers fall back to their cached or stale copy.
+
+    Args:
+        sc: The BIOMERO client.
+        workflow_or_url: A configured workflow name or a GitHub repository URL.
+
+    Returns:
+        The descriptor in biomero-schema format.
+    """
+    return sc.generic_descriptor_from_github(
+        workflow_or_url, timeout=descriptor_lookup_timeout(), max_retries=0)
+
+
+def repository_key(repo_url: str) -> tuple | None:
+    """Return the lower-case (owner, repository) of a GitHub repository URL.
+
+    Returns:
+        The pair, or None when the URL has no owner and repository.
+    """
+    parts = urlsplit(str(repo_url)).path.strip("/").split("/")
+    return (parts[0].lower(), parts[1].lower()) if len(parts) >= 2 else None
+
+
+def repo_lookup_refusal(conn, repo_url: str):
+    """Check that this user may look up a repository's descriptor.
+
+    Admins may look up any valid GitHub repository (the settings form checks
+    a repository before it is saved); members only a repository of a
+    configured workflow, any version of it.
+
+    Args:
+        conn: The OMERO connection of the current user.
+        repo_url: The requested GitHub repository URL.
+
+    Returns:
+        An error response, or None when the lookup is allowed.
+    """
+    if not valid_repository(repo_url):
+        return JsonResponse({"error": "Not a valid GitHub repository URL"}, status=400)
+    if conn.isAdmin():
+        return None
+    with SlurmClient.from_config(config_only=True) as sc:
+        configured = {repository_key(url) for url in sc.slurm_model_repos.values()}
+    if repository_key(repo_url) in configured:
+        return None
+    logger.warning(f"Refused descriptor lookup of a repository that is not configured: {repo_url}")
+    return JsonResponse(
+        {"error": "Only the repositories of configured workflows can be looked up"}, status=403)
 
 
 def batch_limit_error(params: dict) -> str | None:
@@ -636,10 +716,16 @@ def get_workflow_metadata(request, conn=None, **kwargs):
             status=400,
         )
 
+    if repo_url:
+        refusal = repo_lookup_refusal(conn, repo_url)
+        if refusal is not None:
+            return refusal
+
     identifier = repo_url or workflow_name
     cache_key = f"workflow_metadata:{identifier}"
     stale_key = f"{cache_key}:stale"
-    no_cache = "no-cache" in request.headers.get("Cache-Control", "")
+    # Only admins may skip the cache; it protects the GitHub rate limit.
+    no_cache = "no-cache" in request.headers.get("Cache-Control", "") and conn.isAdmin()
 
     cached = None if no_cache else cache.get(cache_key)
     if cached is not None:
@@ -650,14 +736,14 @@ def get_workflow_metadata(request, conn=None, **kwargs):
     try:
         with SlurmClient.from_config(config_only=True) as sc:
             if repo_url:
-                metadata = sc.generic_descriptor_from_github(repo_url)
+                metadata = web_descriptor_lookup(sc, repo_url)
                 enriched = {**metadata, "githubUrl": repo_url}
             else:
                 if workflow_name not in sc.slurm_model_images:
                     return JsonResponse(
                         {"error": "Workflow not found"}, status=404
                     )
-                metadata = sc.generic_descriptor_from_github(workflow_name)
+                metadata = web_descriptor_lookup(sc, workflow_name)
                 github_url = sc.slurm_model_repos.get(workflow_name)
                 enriched = {**metadata, "name": workflow_name, "githubUrl": github_url}
 
@@ -682,7 +768,10 @@ def get_workflow_metadata(request, conn=None, **kwargs):
         logger.error(
             f"Error fetching metadata for workflow {workflow_name or repo_url}: {str(e)}"
         )
-        return JsonResponse({"error": str(e)}, status=500)
+        # Only core's not-found and rate-limit messages are shown; other errors stay in the log.
+        message = (str(e) if str(e).startswith(SHOWN_DESCRIPTOR_ERRORS)
+                   else "Could not fetch the workflow descriptor")
+        return JsonResponse({"error": message}, status=502)
 
 
 @login_required()
@@ -785,7 +874,7 @@ def prepare_workflow_parameters(workflow_name, params):
                 )
                 return params
 
-            metadata = sc.generic_descriptor_from_github(workflow_name)
+            metadata = web_descriptor_lookup(sc, workflow_name)
     except Exception as e:
         logger.warning(
             f"Could not fetch workflow metadata for {workflow_name}: {e}"

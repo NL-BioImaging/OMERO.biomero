@@ -598,7 +598,7 @@ def log_lines_for_run(paths, needle, start, end=None):
         if first is not None and last is not None and last >= window_start and (window_end is None or first <= window_end):
             spans.append((first, path, size))
     all_firsts = [span[0] for span in spans]
-    if not spans or window_start < min(all_firsts):
+    if not spans or _naive_utc(start) < min(all_firsts):
         # The oldest kept file begins after the item did (or no file reaches it): earlier lines are gone or not searched.
         limited = True
     for first, path, size in sorted(spans, key=lambda span: span[0]):
@@ -613,6 +613,12 @@ def log_lines_for_run(paths, needle, start, end=None):
                 if not raw:
                     break
                 budget -= len(raw)
+                while len(raw) >= LOG_PROBE_BYTES and not raw.endswith(b"\n") and budget > 0:
+                    # A very long line: only its start (with the time) is looked at, the rest is skipped.
+                    rest = log_file.readline(LOG_PROBE_BYTES)
+                    budget -= len(rest)
+                    if not rest or rest.endswith(b"\n"):
+                        break
                 moment = _line_time(raw)
                 if moment is not None:
                     if window_end is not None and moment > window_end:

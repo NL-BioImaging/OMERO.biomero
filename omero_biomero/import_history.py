@@ -251,8 +251,10 @@ def _import_log_excerpt(order_uuid, started, ended):
     for name, path in matching_log_files(folder, order_log_name):
         text, truncated = read_log_tail(path)
         files.append({"name": name, "text": text, "truncated": truncated})
-    for name, path in matching_log_files(folder, re.compile(re.escape(IMPORT_APP_LOG_NAME))):
-        found = log_lines_for_run([path], order_uuid, started, ended)
+    app_logs = matching_log_files(folder, re.compile(re.escape(IMPORT_APP_LOG_NAME)))
+    if app_logs:
+        name = app_logs[0][0]
+        found = log_lines_for_run([path for _, path in app_logs], order_uuid, started, ended)
         files.append({"name": name, "text": found.text, "truncated": found.truncated,
                       "limited": found.limited, "searched": found.searched})
     logger.debug(f"Read {len(files)} importer log files for import order {order_uuid}")

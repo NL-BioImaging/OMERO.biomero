@@ -188,6 +188,17 @@ class TimeRangeLogTests(LogFolderCase):
         self.assertEqual((found.text, found.limited), ("", True))
         self.assertIn("2026-12-18", found.searched)
 
+    def test_a_run_just_after_the_start_of_the_oldest_file_is_not_reported_as_limited(self):
+        self.write_minutes("biomero.log", 0, 100, wanted={3})
+        found = self.search(["biomero.log"], 2, 5)
+        self.assertEqual((found.text.count("NEEDLE"), found.limited), (1, False))
+
+    def test_a_very_long_line_is_not_returned_as_a_headless_fragment(self):
+        self.write("biomero.log", stamp(minutes(1), "x" * 3000) + stamp(minutes(2), "NEEDLE short"))
+        with patch.object(utils, "LOG_PROBE_BYTES", 1000):
+            found = self.search(["biomero.log"], 1, 3)
+        self.assertEqual(found.text.splitlines(), [stamp(minutes(2), "NEEDLE short").strip()])
+
     def test_collected_lines_are_capped_to_the_most_recent(self):
         self.write_minutes("biomero.log", 0, 50, wanted=set(range(50)), filler="y" * 100)
         with patch.object(utils, "LOG_FILE_MAX_BYTES", 300):

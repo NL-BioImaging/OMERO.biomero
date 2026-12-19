@@ -315,6 +315,25 @@ class WorkflowDetailTests(SimpleTestCase):
     def test_a_batch_step_shows_cancelled_when_its_batch_workflow_is_cancelled(self):
         self.assertEqual(self.batch_step("CANCELLED", "CANCELLED"), ("CANCELLED", "RUNNING"))
 
+    def test_each_batch_step_follows_its_own_batch_workflow(self):
+        parent = WorkflowRun("Slurm Workflow (Batched)", "", 1, 2)
+        tasks = []
+        for index, status in enumerate(("CANCELLED", "FAILED")):
+            child = uuid4()
+            task = Task(parent.id, "SLURM_Run_Workflow.py", "2.10", [15], {
+                "child_workflow_id": str(child), "batch_index": index})
+            parent.add_task(task.id)
+            task.fail_task("Batch cancelled.")
+            tasks.append(task)
+            self.insert(history.WorkflowProgressView, workflow_id=child, user=1, group=2, status=status,
+                        name="batch", main_task_name="segment", start_time=datetime.datetime(2026, 12, 2, 10))
+        parent.fail_workflow("Cancelled: asked")
+        self.writer.save(parent, *tasks)
+        self.insert(history.WorkflowProgressView, workflow_id=parent.id, user=1, group=2, status="CANCELLED",
+                    name="Slurm Workflow (Batched)", main_task_name="batch", start_time=datetime.datetime(2026, 12, 2, 10))
+        _, data = self.detail(parent, session())
+        self.assertEqual([step["status"] for step in data["steps"]], ["CANCELLED", "FAILED"])
+
     def test_a_batch_step_stays_failed_when_its_batch_workflow_failed(self):
         self.assertEqual(self.batch_step("CANCELLED", "FAILED")[0], "FAILED")
 

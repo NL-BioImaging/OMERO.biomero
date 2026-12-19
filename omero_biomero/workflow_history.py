@@ -440,7 +440,8 @@ def _steps(tracker, run, tasks, run_status):
     if run_status == wfs.CANCELLED:
         visible = _visible_batch_statuses(tracker, run, _batch_links(tasks))
         batch_status = {task.id: visible.get(UUID(str(task.params['child_workflow_id'])))
-                        for task in tasks if isinstance(task.params, dict) and 'child_workflow_id' in task.params}
+                        for task in tasks if isinstance(task.params, dict)
+                        and 'child_workflow_id' in task.params and 'batch_index' in task.params}
     task_ids = [task.id for task in tasks]
     execution, job, progress = TaskExecution.__table__, JobView.__table__, JobProgressView.__table__
     with tracker.factory.datastore.engine.connect() as db:

@@ -30,7 +30,10 @@ def _ensure_stubs():
         dec.render_response = render_response
         sys.modules["omeroweb.webclient.decorators"] = dec
 
-    if "biomero_importer.utils.ingest_tracker" not in sys.modules:
+    try:
+        # The installed importer is the real one in CI; stub it only where it is absent.
+        import biomero_importer.utils.ingest_tracker  # noqa: F401
+    except ImportError:
         pkg = types.ModuleType("biomero_importer")
         utils_pkg = types.ModuleType("biomero_importer.utils")
         ing = types.ModuleType("biomero_importer.utils.ingest_tracker")

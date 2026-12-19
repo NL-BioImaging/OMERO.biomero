@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { Spinner, Tooltip } from "@blueprintjs/core";
 import { fetchPlateGridData } from "../../apiService";
+import { objectUrl, workflowSearchUrl } from "../../shared/historyFormat";
 
-export const objectUrl = (type, id) => `/webclient/?show=${type.toLowerCase()}-${encodeURIComponent(id)}`;
-export const workflowSearchUrl = id => `/webclient/search/?search_query=${encodeURIComponent(`"${id}"`)}`;
+export { objectUrl, workflowSearchUrl };
 
 // Only the selected run's first object is previewed. Plate cells reuse the
 // webgateway grid used by PlateWorkflowInput, with at most six thumbnails.

@@ -1,6 +1,12 @@
 import json
 import os
 import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import NamedTuple, Optional
+
+from sqlalchemy import and_, or_
 
 from .settings import (
     BASE_DIR,
@@ -290,3 +296,380 @@ def get_uploaded_file_candidates(
             candidates.append(path)
 
     return candidates
+
+
+HISTORY_DEFAULT_LIMIT = 20
+HISTORY_MAX_LIMIT = 100
+HISTORY_MAX_OFFSET = 10000
+HISTORY_MAX_TEXT = 128
+HISTORY_DATE_MODES = ("include", "exclude")
+
+
+class HistoryParameterError(ValueError):
+    """A history request the server refuses, with the HTTP status to answer."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class HistoryFilters:
+    """Validated query parameters shared by the workflow and import history lists."""
+
+    query: str = ""
+    offset: int = 0
+    limit: int = HISTORY_DEFAULT_LIMIT
+    date_from: Optional[datetime] = None
+    date_to: Optional[datetime] = None
+    date_mode: str = "include"
+    all_groups: bool = False
+    all_users: bool = False
+    user: str = ""
+    status: str = "all"
+
+
+def _bounded_int(params, name, default, low, high):
+    try:
+        value = int(params.get(name, default))
+    except (TypeError, ValueError):
+        raise HistoryParameterError(f"Invalid {name}.")
+    if not low <= value <= high:
+        raise HistoryParameterError(f"Invalid {name}.")
+    return value
+
+
+def _aware_utc(params, name):
+    """Parse an ISO 8601 time that carries an offset, as the browser sends it."""
+    raw = params.get(name)
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        raise HistoryParameterError(f"Invalid {name}.")
+    if parsed.tzinfo is None:
+        raise HistoryParameterError(f"Invalid {name}: a time zone offset is required.")
+    return parsed.astimezone(timezone.utc)
+
+
+def _choice(params, name, allowed, default):
+    value = params.get(name, default)
+    if value not in allowed:
+        raise HistoryParameterError(f"Invalid {name}.")
+    return value
+
+
+def parse_history_filters(params, is_admin, statuses=("all",)):
+    """Validate the history list parameters against allowlists.
+
+    Args:
+        params (QueryDict): The GET parameters of the request.
+        is_admin (bool): Whether the OMERO session belongs to an administrator.
+        statuses (tuple): The status filter values this list accepts.
+
+    Returns:
+        HistoryFilters: The validated filters.
+
+    Raises:
+        HistoryParameterError: With status 400 for invalid values and 403 when a
+            member asks for the all-users scope.
+    """
+    query = params.get("q", "").strip()
+    user = params.get("user", "").strip()
+    if len(query) > HISTORY_MAX_TEXT or len(user) > HISTORY_MAX_TEXT:
+        raise HistoryParameterError("Search text is too long.")
+    date_from, date_to = _aware_utc(params, "date_from"), _aware_utc(params, "date_to")
+    if (date_from is None) != (date_to is None) or (date_from and date_from >= date_to):
+        raise HistoryParameterError("Invalid date range.")
+    all_users = _choice(params, "scope", ("mine", "all"), "mine") == "all"
+    if all_users and not is_admin:
+        logger.warning("Refused the all-users history scope for a member")
+        raise HistoryParameterError("Only administrators can see all users.", 403)
+    if user and not all_users:
+        raise HistoryParameterError("Filtering by user needs the all-users scope.")
+    return HistoryFilters(
+        query=query,
+        offset=_bounded_int(params, "offset", 0, 0, HISTORY_MAX_OFFSET),
+        limit=_bounded_int(params, "limit", HISTORY_DEFAULT_LIMIT, 1, HISTORY_MAX_LIMIT),
+        date_from=date_from,
+        date_to=date_to,
+        date_mode=_choice(params, "date_mode", HISTORY_DATE_MODES, "include"),
+        all_groups=_choice(params, "group", ("current", "all"), "current") == "all",
+        all_users=all_users,
+        user=user,
+        status=_choice(params, "status", statuses, "all"),
+    )
+
+
+def history_date_clause(column, filters, naive_utc=False):
+    """Return the SQL condition for the date filter, or None when it is not set.
+
+    Args:
+        column: The timestamp column to filter on.
+        filters (HistoryFilters): The validated filters.
+        naive_utc (bool): True for columns that store UTC without a time zone.
+    """
+    if filters.date_from is None:
+        return None
+    start, end = filters.date_from, filters.date_to
+    if naive_utc:
+        start, end = start.replace(tzinfo=None), end.replace(tzinfo=None)
+    if filters.date_mode == "exclude":
+        return or_(column < start, column >= end)
+    return and_(column >= start, column < end)
+
+
+LOG_FILE_MAX_BYTES = 256 * 1024
+LOG_MAX_FILES = 20
+LOG_SCAN_MAX_BYTES = 32 * 1024 * 1024
+LOG_PROBE_BYTES = 64 * 1024
+# How far a probe that holds no timestamp reads on to find the next timestamped line.
+LOG_FORWARD_BYTES = 1024 * 1024
+LOG_TIME_SLACK = timedelta(minutes=5)
+# Both the worker log and the importer log start each line with e.g. "2026-12-19 00:42:29,271".
+LOG_LINE_TIME = re.compile(rb"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})[,.](\d{3})")
+
+
+def log_folder(configured_path, setting):
+    """Resolve a configured log folder, or None when the deployment provides none.
+
+    Args:
+        configured_path (str): The deployment's log folder setting, possibly empty.
+        setting (str): The name of that setting, so the warning says which one is affected.
+
+    Returns:
+        Optional[str]: The real path of the folder, or None when it is unset or unreadable.
+    """
+    if not configured_path:
+        logger.debug(f"{setting} is not set; log excerpts are not available")
+        return None
+    folder = os.path.realpath(configured_path)
+    if not (os.path.isdir(folder) and os.access(folder, os.R_OK | os.X_OK)):
+        logger.warning(f"The folder configured in {setting} cannot be read; log excerpts are not available")
+        return None
+    return folder
+
+
+def matching_log_files(folder, name_pattern):
+    """List the files in the log folder whose names match, as real paths inside the folder.
+
+    A name that resolves outside the folder (a link) is skipped, so a request can only read
+    what the configured folder itself holds.
+
+    Args:
+        folder (str): The resolved log folder from `log_folder`.
+        name_pattern (re.Pattern): Fixed pattern, built by the caller from a validated UUID.
+
+    Returns:
+        list: Up to LOG_MAX_FILES (name, real path) pairs, in natural name order (biomero.log.2 before biomero.log.10).
+    """
+    found = []
+
+    def natural_order(name):
+        return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
+
+    for name in sorted((entry for entry in os.listdir(folder) if name_pattern.fullmatch(entry)), key=natural_order):
+        path = os.path.realpath(os.path.join(folder, name))
+        if os.path.dirname(path) == folder and os.path.isfile(path):
+            found.append((name, path))
+        else:
+            logger.warning(f"Skipped log file {name!r}: it resolves outside the log folder")
+    return found[:LOG_MAX_FILES]
+
+
+def read_log_tail(path, max_bytes=LOG_FILE_MAX_BYTES):
+    """Read the last bytes of a log file as text.
+
+    Returns:
+        tuple: (text, truncated) where truncated says earlier content was left out.
+    """
+    with open(path, "rb") as log_file:
+        size = log_file.seek(0, os.SEEK_END)
+        log_file.seek(max(0, size - max_bytes))
+        return log_file.read(max_bytes).decode("utf-8", errors="replace"), size > max_bytes
+
+
+class LogSearch(NamedTuple):
+    """What a time-bounded log search found and how far it looked.
+
+    Attributes:
+        text: The matching lines, oldest first, at most LOG_FILE_MAX_BYTES.
+        truncated: True when matching lines were left out because of that bound.
+        limited: True when the search could not cover the whole time range of the item.
+        searched: The time range that was searched, for display (UTC).
+    """
+
+    text: str
+    truncated: bool
+    limited: bool
+    searched: str
+
+
+def _naive_utc(moment):
+    """The moment as a naive UTC datetime, the way the log files print their timestamps."""
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
+    return moment
+
+
+def _line_time(line):
+    """The time a log line starts with, or None for a line without one (a continuation)."""
+    found = LOG_LINE_TIME.match(line)
+    if not found:
+        return None
+    year, month, day, hour, minute, second, millis = (int(part) for part in found.groups())
+    try:
+        return datetime(year, month, day, hour, minute, second, millis * 1000)
+    except ValueError:
+        return None
+
+
+def _first_time_from(log_file, offset):
+    """The time of the first timestamped line that starts at or after the offset.
+
+    One probe is read first. A probe without a timestamp (a long stretch of continuation lines) reads on,
+    up to LOG_FORWARD_BYTES, to find the next timestamped line; None when there is none within that bound.
+    """
+    for limit in (LOG_PROBE_BYTES, LOG_FORWARD_BYTES):
+        log_file.seek(offset)
+        lines = log_file.read(limit).split(b"\n")
+        for line in lines[1:] if offset else lines:
+            moment = _line_time(line)
+            if moment is not None:
+                return moment
+    return None
+
+
+def _last_time(log_file, size):
+    """The time of the last timestamped line near the end of the file (within LOG_FORWARD_BYTES), or None."""
+    for limit in (LOG_PROBE_BYTES, LOG_FORWARD_BYTES):
+        start = max(0, size - limit)
+        log_file.seek(start)
+        lines = log_file.read(limit).split(b"\n")
+        for line in reversed(lines[1:] if start else lines):
+            moment = _line_time(line)
+            if moment is not None:
+                return moment
+        if start == 0:
+            break
+    return None
+
+
+def _seek_to_time(log_file, size, wanted):
+    """Find where to start reading for the first line at or after the wanted time, by binary search on line times.
+
+    Each step reads one probe, so a file of any size costs a few dozen small reads. Lines are assumed to be
+    in time order, as a log is written. A probe whose surroundings hold no timestamp says nothing about
+    where the time is; the search then moves on to the later half (recent items are the common case) and
+    the result is flagged as unreliable, since the item may lie before that guess.
+
+    Returns:
+        tuple: (position, reliable, safe) where position is where to start reading, reliable says every
+        step was decided by a timestamp, and safe is the last position known to lie before the wanted time.
+    """
+    low, high = 0, size
+    safe, reliable = 0, True
+    for _ in range(64):
+        if high - low <= LOG_PROBE_BYTES:
+            break
+        middle = (low + high) // 2
+        moment = _first_time_from(log_file, middle)
+        if moment is None:
+            reliable = False
+            low = middle
+        elif moment >= wanted:
+            high = middle
+        else:
+            low = safe = middle
+    return low, reliable, safe
+
+
+def log_lines_for_run(paths, needle, start, end=None):
+    """Collect the lines containing the needle that were logged between the start and end of one item.
+
+    The files are chosen by the time span their lines cover, newest file first in `paths`, and each is
+    entered at the start time by binary search, so an old item is found without reading everything before
+    it. Where a stretch of the file has no timestamps to steer by, the search reads on from the last
+    position known to be before the item and then the end of the file, within the budget. Reading stops at
+    the end time (unknown for an unfinished item), after LOG_SCAN_MAX_BYTES in total, and the result is
+    capped at LOG_FILE_MAX_BYTES.
+
+    Args:
+        paths (list): Real paths of the rotated files, newest file first.
+        needle (str): The UUID the lines must contain.
+        start (datetime): When the item started; log lines are read as UTC.
+        end (Optional[datetime]): When the item ended, or None while it may still be logging.
+
+    Returns:
+        LogSearch: The lines and what was searched.
+    """
+    window_start = _naive_utc(start) - LOG_TIME_SLACK
+    window_end = _naive_utc(end) + LOG_TIME_SLACK if end is not None else None
+    searched = f"{window_start:%Y-%m-%d %H:%M} to " + (f"{window_end:%Y-%m-%d %H:%M} UTC" if window_end else "now (UTC)")
+    needle_bytes = needle.encode("utf-8")
+    budget, lines, limited = LOG_SCAN_MAX_BYTES, [], False
+    spans = []
+    for path in paths:
+        with open(path, "rb") as log_file:
+            size = log_file.seek(0, os.SEEK_END)
+            first, last = _first_time_from(log_file, 0), _last_time(log_file, size)
+        if first is not None and last is not None and last >= window_start and (window_end is None or first <= window_end):
+            spans.append((first, path, size))
+    all_firsts = [span[0] for span in spans]
+    if not spans or _naive_utc(start) < min(all_firsts):
+        # The oldest kept file begins after the item did (or no file reaches it): earlier lines are gone or not searched.
+        limited = True
+    for first, path, size in sorted(spans, key=lambda span: span[0]):
+        if budget <= 0:
+            limited = True
+            break
+        with open(path, "rb") as log_file:
+            def scan(position, allowance):
+                """Read lines from the position within the allowance; returns (bytes used, first time seen, ended, end position)."""
+                log_file.seek(position)
+                if position:
+                    log_file.readline(LOG_PROBE_BYTES)  # the rest of the line that position points into
+                remaining, first_seen, in_range = allowance, None, False
+                while remaining > 0:
+                    raw = log_file.readline(LOG_PROBE_BYTES)
+                    if not raw:
+                        return allowance - remaining, first_seen, True, log_file.tell()
+                    remaining -= len(raw)
+                    while len(raw) >= LOG_PROBE_BYTES and not raw.endswith(b"\n") and remaining > 0:
+                        # A very long line: only its start (with the time) is looked at, the rest is skipped.
+                        rest = log_file.readline(LOG_PROBE_BYTES)
+                        remaining -= len(rest)
+                        if not rest or rest.endswith(b"\n"):
+                            break
+                    moment = _line_time(raw)
+                    if moment is not None:
+                        if first_seen is None:
+                            first_seen = moment
+                        if window_end is not None and moment > window_end:
+                            return allowance - remaining, first_seen, True, log_file.tell()
+                        in_range = moment >= window_start
+                    if in_range and needle_bytes in raw:
+                        lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+                return allowance - remaining, first_seen, False, log_file.tell()
+
+            position, reliable, safe = _seek_to_time(log_file, size, window_start)
+            if reliable:
+                used, _, ended, _ = scan(position, budget)
+                budget -= used
+                limited = limited or not ended
+            else:
+                # Parts of this file have no timestamps to steer by: read on from the last position known to be
+                # before the item, then the end of the file, sharing what the budget allows.
+                used, _, ended, reached = scan(safe, budget // 2)
+                budget -= used
+                if not ended:
+                    tail_start = max(reached, size - budget)
+                    used, first_seen, ended, _ = scan(tail_start, budget)
+                    budget -= used
+                    # Lines between the two parts were not read; that only matters if the tail begins after the item did.
+                    limited = limited or not ended or (tail_start > reached and (first_seen is None or first_seen > window_start))
+    joined, truncated = "\n".join(lines), False
+    if len(joined) > LOG_FILE_MAX_BYTES:
+        joined, truncated = joined[-LOG_FILE_MAX_BYTES:], True
+    return LogSearch(joined, truncated, limited, searched)

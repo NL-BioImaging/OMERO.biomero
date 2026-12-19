@@ -323,6 +323,11 @@ UPLOADER_CHUNKS_DIR = os.getenv(
 UPLOADER_DESTINATION_DIR = os.getenv(
     "UPLOADER_DESTINATION_DIR", os.path.join(BASE_DIR, "tus_destination")
 )
+
+# Read-only folders with the importer's and the worker's log files, for the
+# administrator log excerpts. Unset means the deployment does not provide them.
+IMPORTER_LOGS_PATH = os.getenv("BIOMERO_IMPORTER_LOGS_PATH", "")
+WORKER_LOGS_PATH = os.getenv("BIOMERO_WORKER_LOGS_PATH", "")
 # How to name the file if it already exists
 TUS_FILE_NAME_FORMAT = "increment"
 # What to do if the file exists (we use error to let the uploader handle it or increment to avoid overwrite)

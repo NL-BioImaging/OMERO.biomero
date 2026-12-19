@@ -4,7 +4,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import NamedTuple, Optional
+from typing import TYPE_CHECKING, NamedTuple, Optional
 
 from sqlalchemy import and_, or_
 
@@ -15,6 +15,9 @@ from .settings import (
     GROUP_MAPPINGS_FILE_PATH,
     UPLOADER_DESTINATION_DIR,
 )
+
+if TYPE_CHECKING:
+    from omero.gateway import BlitzGateway
 
 logger = logging.getLogger(__name__)
 
@@ -331,6 +334,25 @@ def get_all_group_mappings(config_file_path=None, group_mappings_file_path=None)
     merged = legacy_mappings.copy()
     merged.update(primary_mappings)
     return merged
+
+
+def get_member_groups(conn: "BlitzGateway") -> list[dict]:
+    """List the OMERO groups the current user is a member of.
+
+    These are the groups the import endpoints accept. The webclient's group
+    list is not: for an administrator it also holds every other group.
+
+    Args:
+        conn (BlitzGateway): The OMERO connection of the current user.
+
+    Returns:
+        list[dict]: One ``{"id": int, "name": str}`` per group, sorted by name.
+    """
+    member_groups = [
+        {"id": group.getId(), "name": group.getName()}
+        for group in conn.getGroupsMemberOf()
+    ]
+    return sorted(member_groups, key=lambda group: group["name"].lower())
 
 
 def get_group_folder_path(

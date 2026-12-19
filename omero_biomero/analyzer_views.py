@@ -3,8 +3,9 @@ import json
 import logging
 import os
 import re
-from django.core.cache import cache
-
+from django.core.cache import caches
+from django.core.cache.backends.dummy import DummyCache
+from django.core.cache.backends.locmem import LocMemCache
 
 from biomero import SlurmClient
 from biomero.constants import workflow_batched, workflow, transfer
@@ -611,6 +612,30 @@ def _is_versioned_url(url_or_name: str) -> bool:
     return bool(url_or_name and "/tree/v" in str(url_or_name))
 
 
+# Descriptor cache lifetimes: a pinned release is immutable, anything else
+# may move. Constants, not settings: nobody needs to tune them, and a changed
+# workflow version does not wait for them (the cache key holds the URL).
+DESCRIPTOR_TTL_VERSIONED = 86400
+DESCRIPTOR_TTL_UNVERSIONED = 3600
+
+# Used when the site configures no real cache (OMERO.web's default is Django's
+# DummyCache, which stores nothing): one per web worker process.
+_local_descriptor_cache = LocMemCache("biomero-workflow-descriptors", {})
+
+
+def _descriptor_cache():
+    """Return the cache for workflow descriptors.
+
+    The site's default cache when it stores anything (shared by all web
+    workers), else a process-local one, so the descriptors are not fetched
+    from GitHub again on every page load.
+    """
+    default = caches["default"]
+    if isinstance(default, DummyCache):
+        return _local_descriptor_cache
+    return default
+
+
 @login_required()
 @require_http_methods(["GET"])
 def get_workflow_metadata(request, conn=None, **kwargs):
@@ -620,9 +645,11 @@ def get_workflow_metadata(request, conn=None, **kwargs):
 
     Returns the biomero-schema descriptor dict enriched with ``githubUrl``.
 
-    Caching strategy:
-    - Versioned URLs (/tree/vX.Y.Z) are immutable → 24-hour Django cache TTL.
-    - Unversioned / name-only lookups         → 1-hour Django cache TTL.
+    Caching strategy (see ``_descriptor_cache`` for where it is kept):
+    - The key holds the workflow's configured repository URL, so changing a
+      workflow's version in the admin settings reads a new entry at once.
+    - Versioned URLs (/tree/vX.Y.Z) are immutable → 24-hour TTL.
+    - Unversioned URLs                           → 1-hour TTL.
     - A separate ``*:stale`` key is stored indefinitely so that when GitHub
       returns a rate-limit error (429) the last known good data is served
       instead of a hard error.
@@ -637,41 +664,48 @@ def get_workflow_metadata(request, conn=None, **kwargs):
         )
 
     identifier = repo_url or workflow_name
-    cache_key = f"workflow_metadata:{identifier}"
-    stale_key = f"{cache_key}:stale"
+    cache = _descriptor_cache()
     no_cache = "no-cache" in request.headers.get("Cache-Control", "")
-
-    cached = None if no_cache else cache.get(cache_key)
-    if cached is not None:
-        response = JsonResponse(cached)
-        response["X-Cache"] = "HIT"
-        return response
+    cache_key = None
 
     try:
         with SlurmClient.from_config(config_only=True) as sc:
             if repo_url:
-                metadata = sc.generic_descriptor_from_github(repo_url)
-                enriched = {**metadata, "githubUrl": repo_url}
+                github_url = repo_url
             else:
                 if workflow_name not in sc.slurm_model_images:
                     return JsonResponse(
                         {"error": "Workflow not found"}, status=404
                     )
-                metadata = sc.generic_descriptor_from_github(workflow_name)
                 github_url = sc.slurm_model_repos.get(workflow_name)
+            cache_key = f"workflow_metadata:{identifier}:{github_url}"
+
+            cached = None if no_cache else cache.get(cache_key)
+            if cached is not None:
+                response = JsonResponse(cached)
+                response["X-Cache"] = "HIT"
+                return response
+
+            metadata = sc.generic_descriptor_from_github(identifier)
+            if repo_url:
+                enriched = {**metadata, "githubUrl": repo_url}
+            else:
                 enriched = {**metadata, "name": workflow_name, "githubUrl": github_url}
 
-        # Versioned URLs are immutable — cache aggressively.
-        ttl = 86400 if _is_versioned_url(identifier) else 3600
+        ttl = (
+            DESCRIPTOR_TTL_VERSIONED
+            if _is_versioned_url(github_url)
+            else DESCRIPTOR_TTL_UNVERSIONED
+        )
         cache.set(cache_key, enriched, ttl)
         # Always refresh the stale fallback with no expiry so it survives future 429s.
-        cache.set(stale_key, enriched, None)
+        cache.set(f"{cache_key}:stale", enriched, None)
         response = JsonResponse(enriched)
         response["X-Cache"] = "MISS"
         return response
     except Exception as e:
         # On GitHub rate-limit (or any transient error) try to serve stale data.
-        stale = cache.get(stale_key)
+        stale = cache.get(f"{cache_key}:stale") if cache_key else None
         if stale is not None:
             logger.warning(
                 f"GitHub error for {identifier!r} — serving stale cache: {e}"

@@ -908,6 +908,110 @@ class AnalyzerViewsTests(TestCase):
         self.assertIn("inputs", data)
         self.assertIn("githubUrl", data)
 
+    # --- get_workflow_metadata descriptor cache ---
+    def _cached_metadata_call(self, stub, name="wfA", default_cache=None):
+        """Call the view once with ``stub`` as SlurmClient."""
+        from django.core.cache import caches
+        from django.core.cache.backends.dummy import DummyCache
+
+        request = SimpleNamespace(method="GET", GET={}, headers={})
+        with patch("omero_biomero.analyzer_views.SlurmClient", stub), patch(
+            "omero_biomero.analyzer_views.caches",
+            {"default": default_cache or DummyCache("dummy", {})},
+        ):
+            resp = _raw("get_workflow_metadata")(request, name=name)
+        return resp
+
+    def _counting_stub(self, repo="https://github.com/org/wfA/tree/v1.0.0",
+                       fail=False):
+        calls = []
+
+        class Stub(self._StubSlurmBase):
+            slurm_model_repos = {"wfA": repo}
+
+            def generic_descriptor_from_github(self, name):
+                calls.append(name)
+                if fail:
+                    raise RuntimeError("GitHub 429")
+                return {"description": f"from {repo}"}
+
+        return Stub, calls
+
+    def setUp(self):
+        from omero_biomero import analyzer_views as av
+
+        av._local_descriptor_cache.clear()
+        self.addCleanup(av._local_descriptor_cache.clear)
+
+    def test_workflow_metadata_second_call_is_cached_under_a_dummy_cache(self):
+        # OMERO.web's default cache stores nothing; descriptors must still
+        # be fetched from GitHub only once.
+        stub, calls = self._counting_stub()
+        first = self._cached_metadata_call(stub)
+        second = self._cached_metadata_call(stub)
+        self.assertEqual(first["X-Cache"], "MISS")
+        self.assertEqual(second["X-Cache"], "HIT")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(json.loads(first.content), json.loads(second.content))
+
+    def test_workflow_metadata_uses_the_configured_cache_when_it_stores(self):
+        from django.core.cache.backends.locmem import LocMemCache
+        from omero_biomero import analyzer_views as av
+
+        site_cache = LocMemCache("site-cache-test", {})
+        self.addCleanup(site_cache.clear)
+        stub, calls = self._counting_stub()
+        self._cached_metadata_call(stub, default_cache=site_cache)
+        self._cached_metadata_call(stub, default_cache=site_cache)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(av._local_descriptor_cache.get(
+            "workflow_metadata:wfA:https://github.com/org/wfA/tree/v1.0.0"))
+
+    def test_workflow_metadata_new_version_is_fetched_at_once(self):
+        old, old_calls = self._counting_stub("https://github.com/org/wfA/tree/v1.0.0")
+        new, new_calls = self._counting_stub("https://github.com/org/wfA/tree/v2.0.0")
+        self._cached_metadata_call(old)
+        resp = self._cached_metadata_call(new)
+        self.assertEqual(resp["X-Cache"], "MISS")
+        self.assertEqual(len(new_calls), 1)
+        self.assertEqual(
+            json.loads(resp.content)["githubUrl"],
+            "https://github.com/org/wfA/tree/v2.0.0",
+        )
+
+    def test_workflow_metadata_no_cache_header_refetches(self):
+        stub, calls = self._counting_stub()
+        self._cached_metadata_call(stub)
+        request = SimpleNamespace(
+            method="GET", GET={}, headers={"Cache-Control": "no-cache"})
+        from django.core.cache.backends.dummy import DummyCache
+
+        with patch("omero_biomero.analyzer_views.SlurmClient", stub), patch(
+            "omero_biomero.analyzer_views.caches",
+            {"default": DummyCache("dummy", {})},
+        ):
+            resp = _raw("get_workflow_metadata")(request, name="wfA")
+        self.assertEqual(resp["X-Cache"], "MISS")
+        self.assertEqual(len(calls), 2)
+
+    def test_workflow_metadata_serves_stale_when_github_fails(self):
+        ok, _ = self._counting_stub()
+        self._cached_metadata_call(ok)
+        # Expire the fresh entry, keep the stale copy.
+        from omero_biomero import analyzer_views as av
+
+        key = "workflow_metadata:wfA:https://github.com/org/wfA/tree/v1.0.0"
+        av._local_descriptor_cache.delete(key)
+        broken, calls = self._counting_stub(fail=True)
+        resp = self._cached_metadata_call(broken)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["X-Cache"], "STALE")
+        self.assertEqual(len(calls), 1)
+
+    def test_workflow_metadata_fails_without_stale_copy(self):
+        broken, _ = self._counting_stub(fail=True)
+        self.assertEqual(self._cached_metadata_call(broken).status_code, 500)
+
     def test_workflow_compute_options_follow_the_admin_gpu_policy(self):
         from omero_biomero.analyzer_views import workflow_compute_options
 

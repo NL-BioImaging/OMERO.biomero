@@ -284,8 +284,10 @@ class WorkflowDetailTests(SimpleTestCase):
         self.assertEqual(step["status"], "FAILED")
 
     def test_a_failed_run_does_not_show_a_slurm_cancelled_task_as_cancelled(self):
-        step, failed_phase = self.stopped_step("FAILED", "CANCELLED by 1000", "CANCELLED")
-        self.assertEqual((step["status"], failed_phase), ("FAILED", "RUNNING"))
+        for task_status in ("CANCELLED by 1000", "CANCELLED"):
+            with self.subTest(task_status=task_status):
+                step, failed_phase = self.stopped_step("FAILED", task_status, "CANCELLED")
+                self.assertEqual((step["status"], failed_phase), ("FAILED", "RUNNING"))
 
     def test_failed_run_reports_steps_with_slurm_job_phase_and_error(self):
         run = self.record_run()

@@ -619,7 +619,9 @@ DESCRIPTOR_TTL_VERSIONED = 86400
 DESCRIPTOR_TTL_UNVERSIONED = 3600
 
 # Used when the site configures no real cache (OMERO.web's default is Django's
-# DummyCache, which stores nothing): one per web worker process.
+# DummyCache, which stores nothing): one per web worker process, so each worker
+# fetches a descriptor once. Sharing between workers needs a site cache
+# (omero.web.caches).
 _local_descriptor_cache = LocMemCache("biomero-workflow-descriptors", {})
 
 
@@ -668,6 +670,18 @@ def get_workflow_metadata(request, conn=None, **kwargs):
     no_cache = "no-cache" in request.headers.get("Cache-Control", "")
     cache_key = None
 
+    def hit(data):
+        response = JsonResponse(data)
+        response["X-Cache"] = "HIT"
+        return response
+
+    if repo_url:
+        # The key is known without the Slurm config.
+        cache_key = f"workflow_metadata:{identifier}:{repo_url}"
+        cached = None if no_cache else cache.get(cache_key)
+        if cached is not None:
+            return hit(cached)
+
     try:
         with SlurmClient.from_config(config_only=True) as sc:
             if repo_url:
@@ -678,13 +692,11 @@ def get_workflow_metadata(request, conn=None, **kwargs):
                         {"error": "Workflow not found"}, status=404
                     )
                 github_url = sc.slurm_model_repos.get(workflow_name)
-            cache_key = f"workflow_metadata:{identifier}:{github_url}"
-
-            cached = None if no_cache else cache.get(cache_key)
-            if cached is not None:
-                response = JsonResponse(cached)
-                response["X-Cache"] = "HIT"
-                return response
+            if not repo_url:
+                cache_key = f"workflow_metadata:{identifier}:{github_url}"
+                cached = None if no_cache else cache.get(cache_key)
+                if cached is not None:
+                    return hit(cached)
 
             metadata = sc.generic_descriptor_from_github(identifier)
             if repo_url:

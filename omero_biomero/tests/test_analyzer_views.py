@@ -20,6 +20,12 @@ class AnalyzerViewsTests(TestCase):
     def setUpClass(cls):
         super().setUpClass()
 
+    def setUp(self):
+        from omero_biomero import analyzer_views as av
+
+        av._local_descriptor_cache.clear()
+        self.addCleanup(av._local_descriptor_cache.clear)
+
     # Helper: stub SlurmClient context manager
     class _StubSlurmBase:
         slurm_model_images = {"wfA": "img"}
@@ -937,12 +943,6 @@ class AnalyzerViewsTests(TestCase):
 
         return Stub, calls
 
-    def setUp(self):
-        from omero_biomero import analyzer_views as av
-
-        av._local_descriptor_cache.clear()
-        self.addCleanup(av._local_descriptor_cache.clear)
-
     def test_workflow_metadata_second_call_is_cached_under_a_dummy_cache(self):
         # OMERO.web's default cache stores nothing; descriptors must still
         # be fetched from GitHub only once.
@@ -1007,6 +1007,35 @@ class AnalyzerViewsTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp["X-Cache"], "STALE")
         self.assertEqual(len(calls), 1)
+
+    def test_workflow_metadata_ttl_follows_the_configured_url(self):
+        from omero_biomero import analyzer_views as av
+
+        for repo, ttl in (
+            ("https://github.com/org/wfA/tree/v1.0.0", av.DESCRIPTOR_TTL_VERSIONED),
+            ("https://github.com/org/wfA", av.DESCRIPTOR_TTL_UNVERSIONED),
+        ):
+            with self.subTest(repo=repo):
+                stub, _ = self._counting_stub(repo)
+                with patch.object(av._local_descriptor_cache, "set") as cache_set:
+                    self._cached_metadata_call(stub)
+                self.assertEqual(cache_set.call_args_list[0].args[2], ttl)
+
+    def test_workflow_metadata_repo_hit_needs_no_slurm_config(self):
+        from django.core.cache.backends.dummy import DummyCache
+
+        stub, calls = self._counting_stub()
+        request = SimpleNamespace(
+            method="GET", GET={"repo": "https://github.com/org/x"}, headers={})
+        patched = {"default": DummyCache("dummy", {})}
+        with patch("omero_biomero.analyzer_views.SlurmClient", stub), patch(
+                "omero_biomero.analyzer_views.caches", patched):
+            _raw("get_workflow_metadata")(request)
+        with patch("omero_biomero.analyzer_views.SlurmClient") as no_config, patch(
+                "omero_biomero.analyzer_views.caches", patched):
+            resp = _raw("get_workflow_metadata")(request)
+        self.assertEqual(resp["X-Cache"], "HIT")
+        no_config.from_config.assert_not_called()
 
     def test_workflow_metadata_fails_without_stale_copy(self):
         broken, _ = self._counting_stub(fail=True)

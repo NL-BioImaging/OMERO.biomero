@@ -17,12 +17,12 @@ export default function FailureSummary({ hint, details, children }) {
   return (
     <Callout intent="danger" icon="error" title={hint.summary} className="my-3">
       <p><strong>What you can do:</strong> {hint.next}</p>
-      {children}
-      {details && <>
+      {children && <div className="mb-2">{children}</div>}
+      {details && <div className="mt-1">
         <Button small minimal icon={open ? "chevron-down" : "chevron-right"} aria-expanded={open}
           onClick={() => setOpen(value => !value)}>Details</Button>
         <Collapse isOpen={open}><pre className="whitespace-pre-wrap break-words text-xs max-h-48 overflow-auto">{details}</pre></Collapse>
-      </>}
+      </div>}
     </Callout>
   );
 }

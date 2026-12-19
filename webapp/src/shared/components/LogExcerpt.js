@@ -38,10 +38,16 @@ export default function LogExcerpt({ load, title }) {
         {status === "error" && <Callout intent="warning" compact>The log could not be read. Try again later.</Callout>}
         {status === "done" && !data.available && <Callout compact>Logs are not available on this deployment.</Callout>}
         {status === "done" && data.available && data.files.every(file => !file.text) &&
-          <p className="text-xs bp5-text-muted">Nothing was logged for this item in the available files.</p>}
-        {status === "done" && data.files.filter(file => file.text).map(file => <div key={file.name}>
+          <p className="text-xs bp5-text-muted">{data.files.some(file => file.limited)
+            ? "No lines for this run in the searched part of the log."
+            : "Nothing was logged for this item in the available files."}</p>}
+        {status === "done" && data.files.filter(file => file.text).map(file => <div key={file.name} className="mt-2">
           <H6 className="m-0 font-mono text-xs">{file.name}</H6>
-          {file.truncated && <p className="text-xs bp5-text-muted m-0">Showing the end of the log.</p>}
+          {file.searched
+            ? <p className="text-xs bp5-text-muted m-0">
+              {`Searched ${file.searched}.`}{file.truncated ? " Showing only the last lines found." : ""}
+              {file.limited ? " The search could not cover this whole period." : ""}</p>
+            : file.truncated && <p className="text-xs bp5-text-muted m-0">Showing the end of the file; earlier lines are left out.</p>}
           <pre className="whitespace-pre-wrap break-words text-xs max-h-96 overflow-auto">{file.text}</pre>
         </div>)}
       </Collapse>

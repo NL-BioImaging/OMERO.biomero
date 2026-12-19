@@ -110,7 +110,7 @@ test("search waits for the typing to pause", async () => {
   render(<ImportMonitor active isAdmin={false} />);
   await settle();
   const calls = fetchImportHistory.mock.calls.length;
-  fireEvent.change(screen.getByRole("textbox", { name: "Search file names or import ID" }), { target: { value: "plate" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Search file or ID" }), { target: { value: "plate" } });
   expect(fetchImportHistory).toHaveBeenCalledTimes(calls);
   await act(async () => { jest.advanceTimersByTime(300); });
   expect(lastParams().q).toBe("plate");

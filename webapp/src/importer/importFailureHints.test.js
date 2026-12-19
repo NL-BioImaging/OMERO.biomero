@@ -9,6 +9,8 @@ const CASES = [
   ["Preprocessing failed. See container logs for details.", /could not be prepared/],
   ["Order refused: every file must be a local path inside the import folders (base_dir, IMPORT_MOUNT_PATH).", /not in a folder that can be imported/],
   ["Error during import: java.io.IOException: Permission denied: /data/a.tif", /could not be read/],
+  ["loci.formats.FormatException: Invalid TIFF file", /could not be read/],
+  ["/data/lab/plate 1/img_001.tif is not recognized as file or directory", /could not be read/],
   ["Import failed for /data/a.tif targeting Dataset 7. Reconcile any registered objects before retrying: No such file", /could not be read/],
   ["User 'alice' or group 'lab' not recognized. Contact admin.", /not allowed to import/],
   ["Error: SecurityViolation: cannot link to Dataset 7", /not allowed to import/],

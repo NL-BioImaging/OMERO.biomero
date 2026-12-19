@@ -17,11 +17,26 @@ test("reads the log only when it is opened, and shows it as plain text", async (
   await open();
   expect(load).toHaveBeenCalledTimes(1);
   expect(screen.getByText("<b>bold</b> line")).toBeInTheDocument();
-  expect(screen.getByText("Showing the end of the log.")).toBeInTheDocument();
+  expect(screen.getByText("Showing the end of the file; earlier lines are left out.")).toBeInTheDocument();
   // Closing and opening again does not read it a second time.
   await open();
   await open();
   expect(load).toHaveBeenCalledTimes(1);
+});
+
+test("says what was searched, and that a limited search found nothing, instead of claiming nothing was logged", async () => {
+  const searched = "2026-12-18 09:55 to 2026-12-18 10:35 UTC";
+  const load = jest.fn().mockResolvedValue({ available: true, files: [
+    { name: "biomero.log", text: "a line", truncated: true, limited: false, searched }] });
+  const { unmount } = render(<LogExcerpt load={load} title="Worker log" />);
+  await open();
+  expect(screen.getByText(`Searched ${searched}. Showing only the last lines found.`)).toBeInTheDocument();
+  unmount();
+  render(<LogExcerpt title="Worker log" load={jest.fn().mockResolvedValue({ available: true, files: [
+    { name: "biomero.log", text: "", truncated: false, limited: true, searched }] })} />);
+  await open();
+  expect(screen.getByText("No lines for this run in the searched part of the log.")).toBeInTheDocument();
+  expect(screen.queryByText(/Nothing was logged/)).not.toBeInTheDocument();
 });
 
 test("says when the deployment provides no logs", async () => {

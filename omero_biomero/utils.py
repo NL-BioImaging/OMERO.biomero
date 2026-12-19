@@ -3,8 +3,8 @@ import os
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import NamedTuple, Optional
 
 from sqlalchemy import and_, or_
 
@@ -422,24 +422,29 @@ def history_date_clause(column, filters, naive_utc=False):
 
 LOG_FILE_MAX_BYTES = 256 * 1024
 LOG_MAX_FILES = 20
-LOG_SCAN_MAX_BYTES = 5 * 1024 * 1024
+LOG_SCAN_MAX_BYTES = 32 * 1024 * 1024
+LOG_PROBE_BYTES = 64 * 1024
+LOG_TIME_SLACK = timedelta(minutes=5)
+# Both the worker log and the importer log start each line with e.g. "2026-12-19 00:42:29,271".
+LOG_LINE_TIME = re.compile(rb"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})[,.](\d{3})")
 
 
-def log_folder(configured_path):
+def log_folder(configured_path, setting):
     """Resolve a configured log folder, or None when the deployment provides none.
 
     Args:
         configured_path (str): The deployment's log folder setting, possibly empty.
+        setting (str): The name of that setting, so the warning says which one is affected.
 
     Returns:
         Optional[str]: The real path of the folder, or None when it is unset or unreadable.
     """
     if not configured_path:
-        logger.debug("No log folder is configured; log excerpts are not available")
+        logger.debug(f"{setting} is not set; log excerpts are not available")
         return None
     folder = os.path.realpath(configured_path)
     if not (os.path.isdir(folder) and os.access(folder, os.R_OK | os.X_OK)):
-        logger.warning("The configured log folder cannot be read; log excerpts are not available")
+        logger.warning(f"The folder configured in {setting} cannot be read; log excerpts are not available")
         return None
     return folder
 
@@ -483,28 +488,141 @@ def read_log_tail(path, max_bytes=LOG_FILE_MAX_BYTES):
         return log_file.read(max_bytes).decode("utf-8", errors="replace"), size > max_bytes
 
 
-def log_lines_containing(paths, needle):
-    """Collect the lines containing the needle from the tail of log files, newest file first.
+class LogSearch(NamedTuple):
+    """What a time-bounded log search found and how far it looked.
 
-    Scans at most LOG_SCAN_MAX_BYTES in total and returns at most LOG_FILE_MAX_BYTES of lines.
+    Attributes:
+        text: The matching lines, oldest first, at most LOG_FILE_MAX_BYTES.
+        truncated: True when matching lines were left out because of that bound.
+        limited: True when the search could not cover the whole time range of the item.
+        searched: The time range that was searched, for display (UTC).
+    """
+
+    text: str
+    truncated: bool
+    limited: bool
+    searched: str
+
+
+def _naive_utc(moment):
+    """The moment as a naive UTC datetime, the way the log files print their timestamps."""
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
+    return moment
+
+
+def _line_time(line):
+    """The time a log line starts with, or None for a line without one (a continuation)."""
+    found = LOG_LINE_TIME.match(line)
+    if not found:
+        return None
+    year, month, day, hour, minute, second, millis = (int(part) for part in found.groups())
+    try:
+        return datetime(year, month, day, hour, minute, second, millis * 1000)
+    except ValueError:
+        return None
+
+
+def _first_time_from(log_file, offset):
+    """The time of the first timestamped line that starts at or after the offset, within one probe."""
+    log_file.seek(offset)
+    block = log_file.read(LOG_PROBE_BYTES)
+    lines = block.split(b"\n")
+    for line in lines[1:] if offset else lines:
+        moment = _line_time(line)
+        if moment is not None:
+            return moment
+    return None
+
+
+def _last_time(log_file, size):
+    """The time of the last timestamped line in the final probe of the file."""
+    start = max(0, size - LOG_PROBE_BYTES)
+    log_file.seek(start)
+    lines = log_file.read(LOG_PROBE_BYTES).split(b"\n")
+    for line in reversed(lines[1:] if start else lines):
+        moment = _line_time(line)
+        if moment is not None:
+            return moment
+    return None
+
+
+def _seek_to_time(log_file, size, wanted):
+    """Move to just before the first line at or after the wanted time, by binary search on line times.
+
+    Each step reads one probe, so a file of any size costs a few dozen small reads. Lines are assumed to be
+    in time order, as a log is written.
+    """
+    low, high = 0, size
+    for _ in range(64):
+        if high - low <= LOG_PROBE_BYTES:
+            break
+        middle = (low + high) // 2
+        moment = _first_time_from(log_file, middle)
+        if moment is None or moment >= wanted:
+            high = middle
+        else:
+            low = middle
+    log_file.seek(low)
+    if low:
+        log_file.readline(LOG_PROBE_BYTES)  # the rest of the line that low points into
+
+
+def log_lines_for_run(paths, needle, start, end=None):
+    """Collect the lines containing the needle that were logged between the start and end of one item.
+
+    The files are chosen by the time span their lines cover, newest file first in `paths`, and each is
+    entered at the start time by binary search, so an old item is found without reading everything before
+    it. Reading stops at the end time (unknown for an unfinished item), after LOG_SCAN_MAX_BYTES in total,
+    and the result is capped at LOG_FILE_MAX_BYTES.
 
     Args:
-        paths (list): Real paths, newest file first.
+        paths (list): Real paths of the rotated files, newest file first.
         needle (str): The UUID the lines must contain.
+        start (datetime): When the item started; log lines are read as UTC.
+        end (Optional[datetime]): When the item ended, or None while it may still be logging.
 
     Returns:
-        tuple: (text, truncated).
+        LogSearch: The lines and what was searched.
     """
-    scan_budget, chunks, truncated = LOG_SCAN_MAX_BYTES, [], False
+    window_start = _naive_utc(start) - LOG_TIME_SLACK
+    window_end = _naive_utc(end) + LOG_TIME_SLACK if end is not None else None
+    searched = f"{window_start:%Y-%m-%d %H:%M} to " + (f"{window_end:%Y-%m-%d %H:%M} UTC" if window_end else "now (UTC)")
+    needle_bytes = needle.encode("utf-8")
+    budget, lines, limited = LOG_SCAN_MAX_BYTES, [], False
+    spans = []
     for path in paths:
-        text, cut = read_log_tail(path, scan_budget)
-        scan_budget -= min(os.path.getsize(path), scan_budget)
-        lines = [line for line in text.splitlines() if needle in line]
-        chunks.insert(0, "\n".join(lines))
-        truncated = truncated or cut
-        if scan_budget <= 0:
+        with open(path, "rb") as log_file:
+            size = log_file.seek(0, os.SEEK_END)
+            first, last = _first_time_from(log_file, 0), _last_time(log_file, size)
+        if first is not None and last is not None and last >= window_start and (window_end is None or first <= window_end):
+            spans.append((first, path, size))
+    all_firsts = [span[0] for span in spans]
+    if not spans or window_start < min(all_firsts):
+        # The oldest kept file begins after the item did (or no file reaches it): earlier lines are gone or not searched.
+        limited = True
+    for first, path, size in sorted(spans, key=lambda span: span[0]):
+        if budget <= 0:
+            limited = True
             break
-    joined = "\n".join(chunk for chunk in chunks if chunk)
+        with open(path, "rb") as log_file:
+            _seek_to_time(log_file, size, window_start)
+            in_range = False
+            while budget > 0:
+                raw = log_file.readline(LOG_PROBE_BYTES)
+                if not raw:
+                    break
+                budget -= len(raw)
+                moment = _line_time(raw)
+                if moment is not None:
+                    if window_end is not None and moment > window_end:
+                        break
+                    in_range = moment >= window_start
+                if in_range and needle_bytes in raw:
+                    lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+            else:
+                limited = True
+    joined, truncated = "\n".join(lines), False
     if len(joined) > LOG_FILE_MAX_BYTES:
         joined, truncated = joined[-LOG_FILE_MAX_BYTES:], True
-    return joined, truncated
+    return LogSearch(joined, truncated, limited, searched)

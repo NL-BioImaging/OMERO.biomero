@@ -10,6 +10,7 @@ from typing import Optional
 
 from biomero_importer.utils.ingest_tracker import (
     IngestionTracking,
+    STAGE_IMPORTED,
     STAGE_INGEST_FAILED,
     get_ingest_tracker,
 )
@@ -21,7 +22,7 @@ from sqlalchemy import func, or_, select
 from .importer_views import initialize_biomero_importer
 from .settings import IMPORTER_LOGS_PATH, UPLOADER_DESTINATION_DIR
 from .utils import (
-    HistoryParameterError, history_date_clause, log_folder, log_lines_containing, matching_log_files,
+    HistoryParameterError, history_date_clause, log_folder, log_lines_for_run, matching_log_files,
     parse_history_filters, read_log_tail,
 )
 from .workflow_history import _utc_timestamp
@@ -231,16 +232,18 @@ def _preprocessing_container(row):
         return db.execute(select(table.c.container).where(table.c.id == preprocessing_id)).scalar_one_or_none()
 
 
-def _import_log_excerpt(order_uuid):
+def _import_log_excerpt(order_uuid, started, ended):
     """The order's own log files and the lines about it in the importer's app log.
 
     Args:
         order_uuid (str): UUID of an order that exists in the tracking database.
+        started (datetime): The time of the order's first stage.
+        ended (Optional[datetime]): The time of its last stage once it is final, else None.
 
     Returns:
         Optional[list]: Files as name, text and truncated, or None when no log folder is available.
     """
-    folder = log_folder(IMPORTER_LOGS_PATH)
+    folder = log_folder(IMPORTER_LOGS_PATH, "BIOMERO_IMPORTER_LOGS_PATH")
     if folder is None:
         return None
     files = []
@@ -249,8 +252,9 @@ def _import_log_excerpt(order_uuid):
         text, truncated = read_log_tail(path)
         files.append({"name": name, "text": text, "truncated": truncated})
     for name, path in matching_log_files(folder, re.compile(re.escape(IMPORT_APP_LOG_NAME))):
-        text, truncated = log_lines_containing([path], order_uuid)
-        files.append({"name": name, "text": text, "truncated": truncated})
+        found = log_lines_for_run([path], order_uuid, started, ended)
+        files.append({"name": name, "text": found.text, "truncated": found.truncated,
+                      "limited": found.limited, "searched": found.searched})
     logger.debug(f"Read {len(files)} importer log files for import order {order_uuid}")
     return files
 
@@ -263,9 +267,12 @@ def import_history_log(request, order_uuid, conn=None, **kwargs):
         logger.warning("Refused the import log excerpt for a member")
         return JsonResponse({"error": "Only administrators can read logs."}, status=403)
     try:
-        if _visible_order(conn, str(order_uuid)) is None:
+        rows = _visible_order(conn, str(order_uuid))
+        if rows is None:
             return JsonResponse({"error": "Import not found."}, status=404)
-        files = _import_log_excerpt(str(order_uuid))
+        final = rows[-1]["stage"] in (STAGE_IMPORTED, STAGE_INGEST_FAILED)
+        files = _import_log_excerpt(str(order_uuid), _utc_timestamp(rows[0]["timestamp"]),
+                                    _utc_timestamp(rows[-1]["timestamp"]) if final else None)
         return JsonResponse({"available": files is not None, "files": files or []})
     except Exception:
         logger.exception("Could not read the importer logs")

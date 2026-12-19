@@ -20,7 +20,7 @@ from sqlalchemy import select, or_, cast, String, func, extract
 
 from .settings import WORKER_LOGS_PATH
 from .utils import (
-    HistoryParameterError, LOG_FILE_MAX_BYTES, history_date_clause, log_folder, log_lines_containing,
+    HistoryParameterError, LOG_FILE_MAX_BYTES, history_date_clause, log_folder, log_lines_for_run,
     matching_log_files, parse_history_filters,
 )
 
@@ -552,13 +552,10 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
                     table.c.group == run.group)).scalar_one_or_none() or 'UNKNOWN'
             config['ended'] = None
             config['error'] = None
-            from biomero.eventsourcing import WorkflowRun
-            for stored in tracker.recorder.select_events(run.id, desc=True):
-                event = tracker.mapper.to_domain_event(stored)
-                if isinstance(event, (WorkflowRun.WorkflowCompleted, WorkflowRun.WorkflowFailed)):
-                    config['ended'] = event.timestamp
-                    config['error'] = getattr(event, 'error_message', None)
-                    break
+            event = _final_event(tracker, run)
+            if event is not None:
+                config['ended'] = event.timestamp
+                config['error'] = getattr(event, 'error_message', None)
             config['steps'] = _steps(tracker, tasks)
             config.update(_phase_summary(config['status'], config['steps']))
             _close_steps(config['status'], config['steps'])
@@ -768,15 +765,35 @@ def workflow_jobs_list(request, conn=None, **kwargs):
         return JsonResponse({'error': 'Slurm jobs are unavailable.'}, status=503)
 
 
-def _worker_log_excerpt(workflow_id):
-    """The worker's log lines about one run, newest file first, or None when no log folder is available."""
-    folder = log_folder(WORKER_LOGS_PATH)
+def _final_event(tracker, run):
+    """The event that completed or failed the run, or None while it is not final."""
+    from biomero.eventsourcing import WorkflowRun
+    for stored in tracker.recorder.select_events(run.id, desc=True):
+        event = tracker.mapper.to_domain_event(stored)
+        if isinstance(event, (WorkflowRun.WorkflowCompleted, WorkflowRun.WorkflowFailed)):
+            return event
+    return None
+
+
+def _worker_log_excerpt(workflow_id, started, ended):
+    """The worker's log lines about one run, from the part of the log that covers its time.
+
+    Args:
+        workflow_id (str): The run's UUID.
+        started (datetime): When the run was created.
+        ended (Optional[datetime]): When the run completed or failed, or None while it may still log.
+
+    Returns:
+        Optional[list]: One entry with the lines, or None when no log folder is available.
+    """
+    folder = log_folder(WORKER_LOGS_PATH, 'BIOMERO_WORKER_LOGS_PATH')
     if folder is None:
         return None
     files = matching_log_files(folder, WORKER_LOG_NAME)
-    text, truncated = log_lines_containing([path for _, path in files], workflow_id)
+    found = log_lines_for_run([path for _, path in files], workflow_id, started, ended)
     logger.debug(f'Read the worker log lines of workflow {workflow_id} from {len(files)} files')
-    return [{'name': 'biomero.log', 'text': text, 'truncated': truncated}]
+    return [{'name': 'biomero.log', 'text': found.text, 'truncated': found.truncated,
+             'limited': found.limited, 'searched': found.searched}]
 
 
 @login_required()
@@ -788,8 +805,9 @@ def workflow_history_log(request, workflow_id, conn=None, **kwargs):
         return JsonResponse({'error': 'Only administrators can read logs.'}, status=403)
     try:
         with history_tracker() as tracker:
-            tracker.repository.get(UUID(str(workflow_id)))
-        files = _worker_log_excerpt(str(workflow_id))
+            run = tracker.repository.get(UUID(str(workflow_id)))
+            final = _final_event(tracker, run)
+        files = _worker_log_excerpt(str(workflow_id), run.created_on, final.timestamp if final else None)
         return JsonResponse({'available': files is not None, 'files': files or []})
     except AggregateNotFoundError:
         return JsonResponse({'error': 'Run not found.'}, status=404)

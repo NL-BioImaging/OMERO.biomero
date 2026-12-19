@@ -52,7 +52,9 @@ with incomplete settings the plugin logs a warning and uses the native pages. Le
 Administrators can open a bounded log excerpt in the detail of an import (the importer's files for that order) and of a
 workflow run (the worker's log lines for that run). It needs the log folders mounted read-only on OMERO web and named in
 `BIOMERO_IMPORTER_LOGS_PATH` and `BIOMERO_WORKER_LOGS_PATH`; where a variable is unset the page says logs are not
-available. The owner of a run also gets a link to the output OMERO keeps for the script that started it.
+available. For a run or import the excerpt only reads the part of the log that covers its time (the rotated
+files whose time span overlaps, entered by binary search on the line timestamps), so older runs are found too, within
+bounded reads; it assumes the logs print UTC timestamps, as the containers do by default. The owner of a run also gets a link to the output OMERO keeps for the script that started it.
 
 ### File annotation destination behavior
 

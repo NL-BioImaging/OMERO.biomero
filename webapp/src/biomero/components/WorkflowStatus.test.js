@@ -57,6 +57,17 @@ test("shows runs with tinted rows, the stored progress text and a link to the re
   expect(screen.getByRole("button", { name: /Details of run bbbbbbbb/ })).toBeInTheDocument();
 });
 
+test("the current task column hides internal script names", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([
+    run({ task: "SLURM_Import_Results.py" }),
+    run({ workflow_id: "cccccccc-1111-2222-3333-444444444444", status: "TRANSFERRING", task: "_SLURM_Image_Transfer.py" }),
+  ]));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  expect(screen.queryByText(/SLURM_Import_Results|_SLURM_Image_Transfer/)).not.toBeInTheDocument();
+  expect(screen.getByRole("cell", { name: "Sending data" })).toBeInTheDocument();
+});
+
 test("a running run shows live elapsed time that grows without a refetch", async () => {
   jest.setSystemTime(new Date("2026-12-01T10:02:00Z"));
   fetchWorkflowHistory.mockResolvedValue(page([run({ status: "RUNNING", progress: "10%" })]));
@@ -134,6 +145,21 @@ test("a failed run explains what went wrong, folds the raw error and offers to r
   expect(screen.getByText(/CUDA out of memory/, { selector: "pre" })).toBeVisible();
   userEvent.click(screen.getByRole("button", { name: "Reuse settings" }));
   expect(onReuse).toHaveBeenCalledWith(ID);
+});
+
+test("a job without a state shows a dash instead of an empty tag", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run()]));
+  fetchWorkflowHistoryDetail.mockResolvedValue(detail({
+    steps: [{ task_id: "t1", name: "cellpose", version: "v1.2", status: "DONE", started: "2026-12-01T10:00:00Z",
+      ended: "2026-12-01T10:04:00Z", error: null, jobs: [{ slurm_job_id: "5151", state: null, progress: null }] }],
+  }));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Results of run/ }));
+  await settle();
+  const cell = screen.getByText("5151").closest("div");
+  expect(cell).toHaveTextContent("5151 -");
+  expect(cell.querySelector(".bp3-tag, .bp4-tag")).toBeNull();
 });
 
 test("statistics load only once they are opened", async () => {

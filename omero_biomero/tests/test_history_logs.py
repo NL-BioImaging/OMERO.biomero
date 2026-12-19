@@ -5,6 +5,7 @@
 import datetime
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,9 +44,11 @@ class LogFolderCase(SimpleTestCase):
 
 class LogHelperTests(LogFolderCase):
     def test_unset_or_missing_folder_means_no_logs(self):
-        self.assertIsNone(utils.log_folder(""))
-        with self.assertLogs("omero_biomero.utils", "WARNING"):
-            self.assertIsNone(utils.log_folder(str(self.folder / "missing")))
+        self.assertIsNone(utils.log_folder("", "SETTING_A"))
+        with self.assertLogs("omero_biomero.utils", "WARNING") as logged:
+            self.assertIsNone(utils.log_folder(str(self.folder / "missing"), "BIOMERO_WORKER_LOGS_PATH"))
+        self.assertIn("BIOMERO_WORKER_LOGS_PATH", logged.output[0])
+        self.assertNotIn("missing", logged.output[0])
 
     def test_only_names_matching_the_pattern_are_listed_and_links_out_are_refused(self):
         import re
@@ -59,14 +62,14 @@ class LogHelperTests(LogFolderCase):
         except (OSError, NotImplementedError):
             self.skipTest("symbolic links are not available")
         with self.assertLogs("omero_biomero.utils", "WARNING"):
-            found = utils.matching_log_files(utils.log_folder(str(self.folder)), re.compile(r"cli\.[ac]\.logs"))
+            found = utils.matching_log_files(utils.log_folder(str(self.folder), "X"), re.compile(r"cli\.[ac]\.logs"))
         self.assertEqual([name for name, _ in found], ["cli.a.logs"])
 
     def test_at_most_twenty_files_are_listed(self):
         import re
         for number in range(30):
             self.write(f"cli.{number:02}.logs", "x")
-        found = utils.matching_log_files(utils.log_folder(str(self.folder)), re.compile(r"cli\..*"))
+        found = utils.matching_log_files(utils.log_folder(str(self.folder), "X"), re.compile(r"cli\..*"))
         self.assertEqual(len(found), utils.LOG_MAX_FILES)
 
     def test_tail_is_bounded_and_marked_truncated(self):
@@ -75,18 +78,122 @@ class LogHelperTests(LogFolderCase):
         self.assertEqual((len(text), truncated, text[-3:]), (100, True, "END"))
         self.assertFalse(utils.read_log_tail(self.folder / "big.logs", 5000)[1])
 
-    def test_only_lines_with_the_uuid_are_returned_from_the_scanned_tail(self):
-        self.write("app.logs", "old line wanted\n" + "x" * 500 + "\nnoise\nline wanted\n")
-        paths = [self.folder / "app.logs"]
-        self.assertEqual(utils.log_lines_containing(paths, "wanted"), ("old line wanted\nline wanted", False))
-        with patch.object(utils, "LOG_SCAN_MAX_BYTES", 50):
-            self.assertEqual(utils.log_lines_containing(paths, "wanted"), ("line wanted", True))
 
-    def test_collected_lines_are_capped(self):
-        self.write("app.logs", "wanted " + "y" * 100 + "\n")
-        with patch.object(utils, "LOG_FILE_MAX_BYTES", 20):
-            text, truncated = utils.log_lines_containing([self.folder / "app.logs"], "wanted")
-        self.assertEqual((len(text), truncated), (20, True))
+def stamp(moment, text):
+    return f"{moment:%Y-%m-%d %H:%M:%S},123 DEBUG [x] {text}\n"
+
+
+T0 = datetime.datetime(2026, 12, 18, 10, 0, 0)
+
+
+def minutes(count):
+    return T0 + datetime.timedelta(minutes=count)
+
+
+class CountingFile:
+    """Wraps a binary file and adds up the bytes handed out."""
+    total = 0
+
+    def __init__(self, handle):
+        self.handle = handle
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.handle.close()
+
+    def __getattr__(self, name):
+        return getattr(self.handle, name)
+
+    def read(self, *args):
+        data = self.handle.read(*args)
+        CountingFile.total += len(data)
+        return data
+
+    def readline(self, *args):
+        data = self.handle.readline(*args)
+        CountingFile.total += len(data)
+        return data
+
+
+class TimeRangeLogTests(LogFolderCase):
+    def write_minutes(self, name, first, last, wanted=(), filler="filler"):
+        """One line per minute from first to last; the wanted minutes also carry the needle."""
+        with open(self.folder / name, "w", encoding="utf-8") as log_file:
+            for number in range(first, last):
+                log_file.write(stamp(minutes(number), f"{filler} NEEDLE {number}" if number in wanted else filler))
+
+    def search(self, names, start, end, needle="NEEDLE"):
+        return utils.log_lines_for_run([self.folder / name for name in names], needle, minutes(start), minutes(end) if end is not None else None)
+
+    def test_an_old_run_is_found_in_a_log_far_larger_than_the_scan_budget(self):
+        self.write_minutes("biomero.log", 0, 4000, wanted={30, 31})
+        with patch.object(utils, "LOG_SCAN_MAX_BYTES", 20_000), patch.object(utils, "LOG_PROBE_BYTES", 2_000):
+            self.assertGreater((self.folder / "biomero.log").stat().st_size, 100_000)
+            found = self.search(["biomero.log"], 30, 31)
+        self.assertEqual([line.split()[-1] for line in found.text.splitlines()], ["30", "31"])
+        self.assertFalse(found.limited)
+
+    def test_the_files_are_chosen_by_the_time_they_cover_and_read_oldest_first(self):
+        self.write_minutes("biomero.log.2", 0, 100, wanted={10})
+        self.write_minutes("biomero.log.1", 100, 200, wanted={150, 199})
+        self.write_minutes("biomero.log", 200, 300, wanted={250})
+        found = self.search(["biomero.log", "biomero.log.1", "biomero.log.2"], 148, 199)
+        self.assertEqual([line.split()[-1] for line in found.text.splitlines()], ["150", "199"])
+
+    def test_a_run_spanning_two_files_gets_lines_from_both_in_time_order(self):
+        self.write_minutes("biomero.log.1", 0, 100, wanted={98})
+        self.write_minutes("biomero.log", 100, 200, wanted={101})
+        found = self.search(["biomero.log", "biomero.log.1"], 97, 102)
+        self.assertEqual([line.split()[-1] for line in found.text.splitlines()], ["98", "101"])
+
+    def test_a_running_run_reads_to_the_end_of_the_log(self):
+        self.write_minutes("biomero.log", 0, 100, wanted={5, 99})
+        found = self.search(["biomero.log"], 4, None)
+        self.assertEqual([line.split()[-1] for line in found.text.splitlines()], ["5", "99"])
+        self.assertIn("now", found.searched)
+
+    def test_lines_outside_the_runs_time_range_are_left_out(self):
+        self.write_minutes("biomero.log", 0, 100, wanted={5, 50, 95})
+        found = self.search(["biomero.log"], 40, 60)
+        self.assertEqual([line.split()[-1] for line in found.text.splitlines()], ["50"])
+
+    def test_continuation_lines_without_a_time_stay_with_their_entry(self):
+        self.write("biomero.log", stamp(minutes(1), "before") + stamp(minutes(30), "start NEEDLE") +
+                   "NEEDLE continued\nplain\n" + stamp(minutes(31), "next"))
+        found = self.search(["biomero.log"], 30, 31)
+        self.assertEqual(found.text.splitlines()[1:], ["NEEDLE continued"])
+
+    def test_reads_stay_bounded_for_a_run_deep_in_a_large_file(self):
+        self.write_minutes("biomero.log", 0, 20000, wanted={15000})
+        size = (self.folder / "biomero.log").stat().st_size
+        CountingFile.total = 0
+        real_open = open
+        with patch.object(utils, "open", lambda path, mode: CountingFile(real_open(path, mode)), create=True), \
+                patch.object(utils, "LOG_PROBE_BYTES", 2_000):
+            found = self.search(["biomero.log"], 15000, 15001)
+        self.assertEqual(found.text.count("NEEDLE"), 1)
+        self.assertLess(CountingFile.total, size // 20)
+
+    def test_the_scan_budget_bounds_the_reading_and_says_the_search_was_limited(self):
+        self.write_minutes("biomero.log", 0, 2000, wanted={1900})
+        with patch.object(utils, "LOG_SCAN_MAX_BYTES", 5_000):
+            found = self.search(["biomero.log"], 10, None)
+        self.assertEqual((found.text, found.limited), ("", True))
+
+    def test_a_run_older_than_the_oldest_kept_file_is_reported_as_limited(self):
+        self.write_minutes("biomero.log", 100, 200, wanted={150})
+        found = self.search(["biomero.log"], 10, 20)
+        self.assertEqual((found.text, found.limited), ("", True))
+        self.assertIn("2026-12-18", found.searched)
+
+    def test_collected_lines_are_capped_to_the_most_recent(self):
+        self.write_minutes("biomero.log", 0, 50, wanted=set(range(50)), filler="y" * 100)
+        with patch.object(utils, "LOG_FILE_MAX_BYTES", 300):
+            found = self.search(["biomero.log"], 0, 50)
+        self.assertEqual((len(found.text), found.truncated), (300, True))
+        self.assertTrue(found.text.endswith("49"))
 
 
 class ImportLogTests(LogFolderCase):
@@ -96,10 +203,12 @@ class ImportLogTests(LogFolderCase):
         self.write(f"cli.{self.order}.logs", "converted ok")
         self.write(f"cli.{self.order}_attempt2.errs", "boom")
         self.write(f"cli.{OTHER_ORDER}.logs", "not mine")
-        self.write("app.logs", f"{self.order} started\nunrelated\n{self.order} failed\n{OTHER_ORDER} other\n")
+        self.write("app.logs", stamp(minutes(0), f"{self.order} started") + stamp(minutes(1), "unrelated") +
+                   stamp(minutes(2), f"{self.order} failed") + stamp(minutes(2), f"{OTHER_ORDER} other"))
 
     def call(self, admin=True, found=True, folder=None):
-        visible = patch.object(import_history, "_visible_order", return_value=[{}] if found else None)
+        rows = [{"stage": "Import Started", "timestamp": minutes(0)}, {"stage": "Import Failed", "timestamp": minutes(2)}]
+        visible = patch.object(import_history, "_visible_order", return_value=rows if found else None)
         path = patch.object(import_history, "IMPORTER_LOGS_PATH", str(self.folder) if folder is None else folder)
         with visible, path:
             response = unwrapped(import_history.import_history_log)(
@@ -121,7 +230,15 @@ class ImportLogTests(LogFolderCase):
         texts = {entry["name"]: entry["text"] for entry in data["files"]}
         self.assertEqual(texts, {
             f"cli.{self.order}.logs": "converted ok", f"cli.{self.order}_attempt2.errs": "boom",
-            "app.logs": f"{self.order} started\n{self.order} failed"})
+            "app.logs": stamp(minutes(0), f"{self.order} started").strip() + "\n" + stamp(minutes(2), f"{self.order} failed").strip()})
+
+    def test_an_old_order_is_found_without_reading_the_tail(self):
+        self.write("app.logs", stamp(minutes(0), f"{self.order} started") +
+                   "".join(stamp(minutes(number), "noise " + "z" * 200) for number in range(1, 3000)))
+        with patch.object(utils, "LOG_SCAN_MAX_BYTES", 50_000):
+            _, data = self.call()
+        app = [entry for entry in data["files"] if entry["name"] == "app.logs"][0]
+        self.assertIn(f"{self.order} started", app["text"])
 
     def test_failure_is_generic_and_hides_the_path(self):
         with patch.object(import_history, "_import_log_excerpt", side_effect=OSError(str(self.folder))):
@@ -136,15 +253,18 @@ class WorkflowLogTests(LogFolderCase):
         self.run_id = uuid4()
         for number in range(3, 23):
             self.write(f"biomero.log.{number}", "")
-        self.write("biomero.log.10", f"{self.run_id} oldest\n")
-        self.write("biomero.log.2", f"{self.run_id} older\n")
-        self.write("biomero.log", f"{self.run_id} newest\nbiomero.detached.{uuid4()} someone else\n")
+        self.write("biomero.log.10", stamp(minutes(1), f"{self.run_id} oldest"))
+        self.write("biomero.log.2", stamp(minutes(2), f"{self.run_id} older"))
+        self.write("biomero.log", stamp(minutes(3), f"{self.run_id} newest") + stamp(minutes(4), f"biomero.detached.{uuid4()} someone else"))
 
-    def call(self, admin=True, folder=None, tracker_error=None):
+    def call(self, admin=True, folder=None, tracker_error=None, ended=True):
         tracker = Mock()
         tracker.repository.get.side_effect = tracker_error
+        tracker.repository.get.return_value = SimpleNamespace(id=self.run_id, created_on=minutes(0).replace(tzinfo=datetime.timezone.utc))
         path = patch.object(workflow_history, "WORKER_LOGS_PATH", str(self.folder) if folder is None else folder)
-        with patch.object(workflow_history, "history_tracker") as factory, path:
+        final = SimpleNamespace(timestamp=minutes(5).replace(tzinfo=datetime.timezone.utc)) if ended else None
+        with patch.object(workflow_history, "history_tracker") as factory, path, \
+                patch.object(workflow_history, "_final_event", return_value=final):
             factory.return_value.__enter__.return_value = tracker
             response = unwrapped(workflow_history.workflow_history_log)(
                 RequestFactory().get("/"), self.run_id, conn=conn_for(admin))
@@ -162,7 +282,14 @@ class WorkflowLogTests(LogFolderCase):
     def test_lines_of_the_run_come_in_time_order_across_rotated_files_by_number(self):
         status, data = self.call()
         self.assertEqual(status, 200)
-        self.assertEqual(data["files"][0]["text"], f"{self.run_id} oldest\n{self.run_id} older\n{self.run_id} newest")
+        self.assertEqual(data["files"][0]["text"], "\n".join(
+            stamp(minutes(number), f"{self.run_id} {word}").strip() for number, word in ((1, "oldest"), (2, "older"), (3, "newest"))))
+
+    def test_an_unfinished_run_is_searched_to_the_end_of_the_log(self):
+        status, data = self.call(ended=False)
+        self.assertEqual(status, 200)
+        self.assertIn("newest", data["files"][0]["text"])
+        self.assertIn("now", data["files"][0]["searched"])
 
     def test_failure_is_generic_and_hides_the_path(self):
         with self.assertLogs("omero_biomero.workflow_history", "ERROR"):

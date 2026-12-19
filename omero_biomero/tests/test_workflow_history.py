@@ -706,6 +706,12 @@ class CancelPhaseTests(SimpleTestCase):
                  {"name": "SLURM_Run_Workflow.py", "status": "CANCELLED"}]
         self.assertEqual(history._phase_summary("CANCELLED", steps)["failed_phase"], "RUNNING")
 
+    def test_cancelled_run_stopped_in_its_cancelled_step_even_when_a_later_step_exists(self):
+        steps = [{"name": "_SLURM_Image_Transfer.py", "status": "DONE"},
+                 {"name": "SLURM_Run_Workflow.py", "status": "CANCELLED"},
+                 {"name": "SLURM_Get_Results.py", "status": "RUNNING"}]
+        self.assertEqual(history._phase_summary("CANCELLED", steps)["failed_phase"], "RUNNING")
+
     def test_cancelled_run_without_steps_has_no_phase(self):
         summary = history._phase_summary("CANCELLED", [])
         self.assertEqual((summary["phase"], summary["failed_phase"]), (None, None))

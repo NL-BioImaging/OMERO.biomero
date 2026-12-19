@@ -255,6 +255,38 @@ class WorkflowDetailTests(SimpleTestCase):
             response = unwrapped(history.workflow_history_detail)(RequestFactory().get("/"), run.id, conn=conn)
         return response.status_code, json.loads(response.content)
 
+    def record_stopped_run(self, run_status, task_status, job_state):
+        """A run whose analysis task was failed by the cancel, with the status it recorded."""
+        run = WorkflowRun("Slurm Workflow", "", 1, 2)
+        analysis = Task(run.id, "segment", "v1", [15], {})
+        run.add_task(analysis.id)
+        analysis.add_job_id(77)
+        analysis.update_task_status(task_status)
+        analysis.fail_task("Cancelled: asked")
+        run.fail_workflow("Cancelled: asked")
+        self.writer.save(run, analysis)
+        self.insert(history.WorkflowProgressView, workflow_id=run.id, user=1, group=2, status=run_status,
+                    name="Slurm Workflow", main_task_name="segment", start_time=datetime.datetime(2026, 12, 2, 10))
+        self.insert(history.JobView, slurm_job_id=77, user=1, group=2, task_id=analysis.id)
+        self.insert(history.JobProgressView, slurm_job_id=77, status=job_state, progress="40%")
+        return run
+
+    def stopped_step(self, run_status, task_status, job_state):
+        _, data = self.detail(self.record_stopped_run(run_status, task_status, job_state), session())
+        return data["steps"][0], data["failed_phase"]
+
+    def test_a_step_the_cancel_closed_shows_cancelled_with_its_cancelled_job(self):
+        step, failed_phase = self.stopped_step("CANCELLED", "CANCELLED", "CANCELLED")
+        self.assertEqual((step["status"], step["jobs"][0]["state"], failed_phase), ("CANCELLED", "CANCELLED", "RUNNING"))
+
+    def test_a_step_that_never_recorded_the_cancel_still_shows_failed(self):
+        step, _ = self.stopped_step("CANCELLED", "RUNNING", "PENDING")
+        self.assertEqual(step["status"], "FAILED")
+
+    def test_a_failed_run_does_not_show_a_slurm_cancelled_task_as_cancelled(self):
+        step, failed_phase = self.stopped_step("FAILED", "CANCELLED by 1000", "CANCELLED")
+        self.assertEqual((step["status"], failed_phase), ("FAILED", "RUNNING"))
+
     def test_failed_run_reports_steps_with_slurm_job_phase_and_error(self):
         run = self.record_run()
         status, data = self.detail(run, session())

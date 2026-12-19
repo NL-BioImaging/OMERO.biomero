@@ -16,9 +16,62 @@ from omero.rtypes import unwrap, rbool, wrap, rlong, rlist
 import omero.model
 
 from biomero.detached import detached_mode_enabled
+from .config_validation import UI_ALLOW_DANGEROUS_JOBS, UI_MAX_BATCH_JOBS
 from .utils import parse_bool_env
 
 logger = logging.getLogger(__name__)
+
+
+# Built-in batch limits, matching the web form when [UI] does not set them.
+DEFAULT_MAX_BATCH_JOBS = 100
+SAFE_MAX_BATCH_JOBS = 10
+
+
+def batch_job_limit() -> int:
+    """Return the most parallel jobs the administrator allows per batched run.
+
+    Mirrors the web form: max_batch_jobs (default 100) caps the jobs, and
+    exactly "false" for allow_dangerous_jobs lowers the cap to the safe range
+    of 10, as the form reads it. An unreadable or invalid max_batch_jobs
+    falls back to the safe range.
+
+    Returns:
+        The maximum number of jobs one batched run may start.
+    """
+    try:
+        config = SlurmClient.load_config()
+        configured = config.get("UI", UI_MAX_BATCH_JOBS, fallback="").strip()
+        limit = int(configured) if configured else DEFAULT_MAX_BATCH_JOBS
+        if config.get("UI", UI_ALLOW_DANGEROUS_JOBS, fallback="") == "false":
+            limit = min(limit, SAFE_MAX_BATCH_JOBS)
+        return limit
+    except Exception as exc:
+        logger.warning(f"Could not read the batch job limit: {exc}")
+        return SAFE_MAX_BATCH_JOBS
+
+
+def batch_limit_error(params: dict) -> str | None:
+    """Explain why a batched run breaks the batch job limit.
+
+    Args:
+        params: The submitted run parameters (IDs and batchSize).
+
+    Returns:
+        The error message, or None when the run is within the limit or its
+        input selection is invalid (the run endpoint rejects that itself).
+    """
+    input_ids = params.get("IDs")
+    if not isinstance(input_ids, list) or not input_ids:
+        return None
+    batch_size = params.get("batchSize", len(input_ids))
+    if type(batch_size) is not int or batch_size < 1:
+        return "batchSize must be a positive integer"
+    job_count = -(-len(input_ids) // batch_size)
+    max_jobs = batch_job_limit()
+    if job_count > max_jobs:
+        return (f"This run would start {job_count} parallel jobs; "
+                f"the administrator allows at most {max_jobs}.")
+    return None
 
 
 def plate_label_preview_allowed():
@@ -46,6 +99,29 @@ def original_pixel_comparison_default(workflow_name):
     except Exception as exc:
         logger.warning("Could not read original-pixel comparison policy: %s", exc)
         return False
+
+
+def workflow_compute_options(slurm_client: SlurmClient, workflow_name: str) -> dict:
+    """Resolve the administrator's CPU/GPU policy for a workflow's run form.
+
+    BIOMERO core reads the same values at submission: ``<name>_use_gpu`` in
+    ``[WORKFLOWS]`` is the default when a run does not choose, and only with
+    ``inject_gpu_flag`` does a run's ``use_gpu`` input change the Slurm
+    resources.
+
+    Args:
+        slurm_client: A client built from the BIOMERO configuration.
+        workflow_name: The configured workflow name.
+
+    Returns:
+        dict: ``gpuDefault`` (the workflow's GPU default) and ``gpuPerRun``
+            (whether a run's choice changes the Slurm resources).
+    """
+    return {
+        "gpuDefault": bool(slurm_client.slurm_model_use_gpu.get(
+            workflow_name.lower(), False)),
+        "gpuPerRun": bool(slurm_client.inject_gpu_flag),
+    }
 
 
 def get_roi_script_capability(script_service, scripts=None):
@@ -108,6 +184,11 @@ def run_workflow_script(request, conn=None, **kwargs):
         
         # Determine which script to use based on batch processing settings
         batch_enabled = params.get("batchEnabled", False)
+        batch_error = batch_limit_error(params) if batch_enabled else None
+        if batch_error:
+            logger.info(
+                f"Rejected batched run of workflow {workflow_name}: {batch_error}")
+            return JsonResponse({"error": batch_error}, status=400)
         script_name = constants.RUN_WF_BATCHED_SCRIPT if batch_enabled else constants.RUN_WF_SCRIPT
         
         # Extract and use the active group ID if provided from the frontend
@@ -257,7 +338,6 @@ def run_workflow_script(request, conn=None, **kwargs):
         ):
             return JsonResponse({"error": "Unsupported OME-Zarr version"}, status=400)
         # Batch processing parameters
-        batch_enabled = params.get("batchEnabled", False)
         batch_count = params.get("batchCount", 1)
         batch_size = params.get("batchSize", len(input_ids) if input_ids else 1)
 
@@ -504,11 +584,23 @@ def run_workflow_script(request, conn=None, **kwargs):
 @login_required()
 @require_http_methods(["GET"])
 def list_workflows(request, conn=None, **kwargs):
-    """GET /api/analyzer/workflows/ → {"workflows": [name, ...]}"""
+    """GET /api/analyzer/workflows/ → workflow names and their CPU/GPU policy.
+
+    Returns ``{"workflows": [name, ...], "computeOptions": {name: {...}}}``
+    (see ``workflow_compute_options``). The policy is read here, not with
+    the cached descriptors, so a saved admin setting shows at the next page
+    load, and regular users get it without the admin-only config endpoint.
+    """
     try:
         with SlurmClient.from_config(config_only=True) as sc:
             workflows = list(sc.slurm_model_images.keys())
-        return JsonResponse({"workflows": workflows})
+            compute_options = {
+                name: workflow_compute_options(sc, name) for name in workflows
+            }
+        return JsonResponse({
+            "workflows": workflows,
+            "computeOptions": compute_options,
+        })
     except Exception as e:
         logger.error(f"Error listing workflows: {str(e)}")
         return JsonResponse({"error": str(e)}, status=500)

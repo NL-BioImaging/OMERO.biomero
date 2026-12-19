@@ -13,9 +13,9 @@ Additionally, the plugin provides a user-friendly interface to execute OMERO scr
 ## Features
 
 - **Image Uploads**: Upload images directly from the OMERO web client without duplicating data.
-- **Upload Monitoring**: Monitor the status and history of uploads using a dashboard.
+- **Upload Monitoring**: Follow your imports in **Import > Monitor**, a native page with filters, plain-language failure summaries and links to the imported data.
 - **Script Execution**: Execute OMERO scripts through a user-friendly interface and monitor their execution.
-- **Workflow Execution**: Execute BIOMERO workflows on SLURM cluster and monitor their execution.
+- **Workflow Execution**: Execute BIOMERO workflows on SLURM cluster and follow them in **Analyze > Status**, a native page with live progress, steps, Slurm jobs, statistics and plain-language failure summaries.
 - **Detached Workflow Execution**: With a compatible BIOMERO worker supervisor, queued workflows continue after the submitting browser or OMERO session ends.
 - **Optional ROI Output**: Import label-image results and convert them into Polygon or Mask ROIs on the original images. BIOMERO automatically matches results to source images and selects label-like outputs on a best-effort basis.
 
@@ -41,6 +41,13 @@ browser and OMERO session active because the workflow still runs inline.
 NL-BIOMERO applies the setting consistently to the web and worker services. See the
 [NL-BIOMERO detached-workflow guide](https://nl-bioimaging.github.io/NL-BIOMERO/latest/sysadmin/detached-workflows.html)
 for configuration and verification.
+
+### Native status pages and the optional Metabase backup
+
+**Import > Monitor** and **Analyze > Status** are native pages and need no Metabase. A member sees their own imports and runs;
+an administrator can also switch to all users. Set `BIOMERO_STATUS_DASHBOARD=metabase` on OMERO web to show the
+Metabase dashboards instead. That mode needs `METABASE_SITE_URL`, `METABASE_SECRET_KEY` and both dashboard IDs;
+with incomplete settings the plugin logs a warning and uses the native pages. Leave the variable unset (or `native`) for the native pages.
 
 ### File annotation destination behavior
 

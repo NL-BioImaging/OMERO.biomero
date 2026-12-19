@@ -13,6 +13,7 @@ import {
 } from "@blueprintjs/core";
 import { Select } from "@blueprintjs/select";
 import LocalFolderSelectWithPopover from "./LocalFolderSelectWithPopover";
+import { configFlagEnabled } from "../../utils";
 
 const AdminPanel = () => {
   const { state, saveGroupMappings, loadBiomeroConfig, saveConfigData } = useAppContext();
@@ -53,10 +54,10 @@ const AdminPanel = () => {
   const [selectedGroup, setSelectedGroup] = useState("");
   const [selectedFolder, setSelectedFolder] = useState("");
 
-  const uploaderEnabled = state.config?.UPLOADER?.enabled === true || state.config?.UPLOADER?.enabled === "True";
-  const uploadToGroupFolderEnabled =
-    state.config?.UPLOADER?.upload_to_group_folder === true ||
-    state.config?.UPLOADER?.upload_to_group_folder === "True";
+  const uploaderEnabled = configFlagEnabled(state.config?.UPLOADER?.enabled);
+  const uploadToGroupFolderEnabled = configFlagEnabled(
+    state.config?.UPLOADER?.upload_to_group_folder
+  );
 
   const saveUploaderConfig = async (updates) => {
     const newConfig = {

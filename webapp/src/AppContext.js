@@ -12,8 +12,7 @@ import {
   postConfig,
   postUpload,
   fetchThumbnails,
-  fetchImages,
-  fetchPlateImages,
+  fetchAllContainerImages,
   fetchPlateGridData,
   createContainer,
   fetchGroupMappings,
@@ -23,6 +22,11 @@ import {
 import { getDjangoConstants } from "./constants";
 import { transformStructure, extractGroups } from "./utils";
 import { historyParametersUnchanged } from "./biomero/runHistory";
+import {
+  CONTAINER_IMAGES_COMPLETE,
+  CONTAINER_IMAGES_FAILED,
+  CONTAINER_IMAGES_LOADING,
+} from "./biomero/components/workflowImageCache";
 import { OverlayToaster, Position, Callout, Collapse, Divider, Icon } from "@blueprintjs/core";
 
 // Fields that are infrastructure/output config, not workflow-specific parameters
@@ -195,7 +199,11 @@ export const AppProvider = ({ children }) => {
     workflowMetadata: null,
     capabilities: {},
     workflowStatusTooltipShown: false,
+    // Set by Analyze > Status: the run to find in Run > Previous runs.
+    reuseRunQuery: null,
     inputDatasets: [],
+    // Full image lists of the selected input datasets and plates, by tree key.
+    inputContainerImages: {},
     omeroFileTreeData: null,
     omeroAttachmentTreeCache: {},
     localFileTreeData: null,
@@ -294,108 +302,51 @@ export const AppProvider = ({ children }) => {
     }
   };
 
-  const loadImagesForDataset = async ({
-    dataset,
-    page = 1,
-    sizeXYZ = false,
-    date = false,
-    group = -1,
-  }) => {
+  // Loads every image of a dataset or plate selected as workflow input into
+  // inputContainerImages, keyed like the tree, with a loading, complete or
+  // failed status. The tree itself is left alone: it shows only the first page
+  // of a dataset, so it is never the input list.
+  const loadImagesForDataset = async ({ dataset, group = -1 }) => {
+    const { index } = dataset;
+    // Deselecting a container removes its entry; a late page must not restore it.
+    const storeImages = (images, status) => setState(prev => {
+      if (!(index in (prev.inputContainerImages || {}))) return prev;
+      return {
+        ...prev,
+        inputContainerImages: {
+          ...prev.inputContainerImages,
+          [index]: { images: images.map((image) => ({ ...image, source: "omero" })), status },
+        },
+      };
+    });
+
     setLoading(true);
     setError(null);
-
+    // The entry marks the list as loading, so it is not requested twice.
+    setState(prev => ({
+      ...prev,
+      inputContainerImages: {
+        ...prev.inputContainerImages,
+        [index]: { images: [], status: CONTAINER_IMAGES_LOADING },
+      },
+    }));
     try {
-      const { index, childCount } = dataset;
-      const [type, id] = index.split("-"); // Split the index into type and ID
-
-      if (type === "dataset") {
-        const datasetId = parseInt(id, 10);
-        let allImages = [];
-        let currentPage = page;
-        let keepFetching = true;
-
-        while (keepFetching) {
-          const images = await fetchImages(
-            datasetId,
-            currentPage,
-            sizeXYZ,
-            date,
-            group
-          );
-
-          // Add source key to each image
-          const imagesWithSource = images.map((image) => ({
-            ...image,
-            source: "omero",
-          }));
-
-          if (images.length > 0) {
-            allImages = [...allImages, ...imagesWithSource];
-
-            // Flush each page into state immediately so thumbnails can start loading
-            // for the first page while remaining pages are still in flight.
-            setState(prev => ({
-              ...prev,
-              omeroFileTreeData: {
-                ...prev.omeroFileTreeData,
-                [index]: {
-                  ...dataset,
-                  children: allImages,
-                },
-              },
-              images: [
-                ...new Map(
-                  [...(prev.images || []), ...allImages].map((img) => [img.id, img])
-                ).values(),
-              ],
-            }));
-
-            // Check if we have fetched enough images
-            if (allImages.length >= childCount) {
-              keepFetching = false; // We fetched enough images
-            } else {
-              currentPage++; // Fetch the next page
-            }
-          } else {
-            keepFetching = false; // No more images to fetch
-          }
-        }
-      } else if (type === "plate") {
-        const plateId = parseInt(id, 10);
-        // Use our existing API service functions
-        const images = await fetchPlateImages(plateId);
-
-        // Format images the same way as dataset images
-        const imagesWithSource = images.map((image) => ({
-          ...image,
-          source: "omero",
-        }));
-
-        // Store images in state the same way as datasets
-        setState(prev => ({
-          ...prev,
-          omeroFileTreeData: {
-            ...prev.omeroFileTreeData,
-            [index]: {
-              ...dataset,
-              children: imagesWithSource,
-            },
-          },
-          images: [
-            ...new Map(
-              [...(prev.images || []), ...imagesWithSource].map((img) => [img.id, img])
-            ).values(),
-          ],
-        }));
-
-        // Load thumbnails for these images
-        const imageIds = imagesWithSource.map((img) => img.id);
-        loadThumbnails(imageIds);
-      } else {
-        console.log(`Skipping non-dataset/plate index: ${index}:`, dataset);
-      }
+      const images = await fetchAllContainerImages(dataset, {
+        group,
+        onPage: (partial) => storeImages(partial, CONTAINER_IMAGES_LOADING),
+      });
+      storeImages(images, CONTAINER_IMAGES_COMPLETE);
+      if (index.startsWith("plate-")) loadThumbnails(images.map((image) => image.id));
     } catch (err) {
+      // A partial list would silently run the workflow on a subset of the images.
+      storeImages([], CONTAINER_IMAGES_FAILED);
       setError(err.message);
+      toaster?.show({
+        intent: "danger",
+        icon: "error",
+        message: `Could not load all images of "${dataset.data}": ${err.message}. ` +
+          "Remove it from the selection and select it again to retry.",
+      });
     } finally {
       setLoading(false);
     }
@@ -527,6 +478,8 @@ export const AppProvider = ({ children }) => {
         description: metadata[index]?.description || "No description available",
         metadata: metadata[index],
         githubUrl: metadata[index]?.githubUrl || null,
+        // The admin's CPU/GPU policy; absent when the server does not send it.
+        computeOptions: response?.computeOptions?.[workflow],
       }));
 
       updateState({

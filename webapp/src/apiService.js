@@ -56,13 +56,34 @@ export const apiRequest = async (
 };
 
 // Specific API calls
-export const fetchWorkflowHistory = (query = "", offset = 0, signal) =>
+// `filters` are the optional server-side filters of the Status page (date, status, scope, ...).
+export const fetchWorkflowHistory = (query = "", offset = 0, signal, filters = {}) =>
   apiRequest(getDjangoConstants().urls.workflow_history, "GET", null,
-    { params: { q: query, offset }, signal });
+    { params: { q: query, offset, ...filters }, signal });
 
-export const fetchWorkflowHistoryDetail = (id, signal) =>
+export const fetchWorkflowStats = (params, signal) =>
+  apiRequest(getDjangoConstants().urls.workflow_stats, "GET", null, { params, signal });
+
+export const fetchWorkflowJobs = (params, signal) =>
+  apiRequest(getDjangoConstants().urls.workflow_jobs, "GET", null, { params, signal });
+
+export const fetchImportHistory = (params, signal) =>
+  apiRequest(getDjangoConstants().urls.import_history, "GET", null, { params, signal });
+
+export const fetchImportHistoryDetail = (uuid, signal) =>
+  apiRequest(`${getDjangoConstants().urls.import_history}${encodeURIComponent(uuid)}/`, "GET", null, { signal });
+
+// `light` asks for status, steps and phase only: what changes while a run is running.
+export const fetchWorkflowHistoryDetail = (id, signal, light = false) =>
   apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/`,
-    "GET", null, { signal });
+    "GET", null, { signal, ...(light ? { params: { light: 1 } } : {}) });
+
+// Ask a run to stop. The answer is the cancel outcome ("requested", "already_requested" or "finished")
+// with a message to show as it is; any other status is an error.
+export const cancelWorkflowRun = (id, reason = "") =>
+  apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/cancel/`,
+    "POST", reason ? { reason } : null,
+    { validateStatus: status => [200, 202, 409].includes(status) });
 
 export const fetchWorkflowHistoryOutputs = (id, cursor, signal) =>
   apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/outputs/`,
@@ -468,6 +489,34 @@ export const fetchPlateImages = async (plateId) => {
   }
 
   return allImages;
+};
+
+// The OMERO tree shows only the first page of a dataset"s images. A workflow
+// must run on every image of a selected dataset or plate, so fetch the whole
+// list from the server. A short or empty page ends a dataset; a page with no
+// new images means the server ignores paging. onPage receives the list so far.
+export const fetchAllContainerImages = async (container, { group = -1, onPage } = {}) => {
+  const [type, rawId] = container.index.split("-");
+  const id = parseInt(rawId, 10);
+  if (type === "plate") {
+    const images = await fetchPlateImages(id);
+    onPage?.(images);
+    return images;
+  }
+  if (type !== "dataset") return [];
+
+  const imagesById = new Map();
+  let firstPageSize = 0;
+  for (let page = 1; ; page += 1) {
+    const pageImages = await fetchImages(id, page, false, false, group);
+    const knownCount = imagesById.size;
+    pageImages.forEach((image) => imagesById.set(image.id, image));
+    if (page === 1) firstPageSize = pageImages.length;
+    if (imagesById.size > knownCount) onPage?.([...imagesById.values()]);
+    const isLastPage = pageImages.length === 0 || pageImages.length < firstPageSize;
+    if (isLastPage || imagesById.size === knownCount) break;
+  }
+  return [...imagesById.values()];
 };
 
 export const importUploadedFile = async (

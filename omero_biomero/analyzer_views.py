@@ -619,9 +619,14 @@ _WorkflowConfig = namedtuple(
     ["slurm_model_repos", "slurm_model_use_gpu", "inject_gpu_flag"],
 )
 _config_lock = threading.Lock()
+_client_lock = threading.Lock()
 _config_cache = {"signature": None, "config": None, "client": None}
 
 
+# Uses biomero's config helpers (get_config_paths, load_config,
+# _get_config_value, _CONFIG_ENV_VARS) so the values match from_config; the
+# parity test in test_analyzer_views guards that coupling. Other web workers
+# notice a save by the files' time and size (st_mtime_ns).
 def _config_signature():
     """Identify the configuration files and environment in effect now.
 
@@ -685,13 +690,23 @@ def _config_client():
     """Return a config-only SlurmClient for fetching a descriptor.
 
     Built once per web worker and configuration: construction fetches every
-    configured descriptor. It never opens a connection, so it is shared.
+    configured descriptor. It never opens a connection, so it is shared. The
+    build runs under its own lock, so requests that only need the parsed
+    workflows (the list, cache hits) are not held up by it, and a failed
+    build is simply tried again by the next miss.
     """
-    with _config_lock:
-        _current_config_locked()
-        if _config_cache["client"] is None:
-            _config_cache["client"] = SlurmClient.from_config(config_only=True)
-        return _config_cache["client"]
+    with _client_lock:
+        with _config_lock:
+            _current_config_locked()
+            signature = _config_cache["signature"]
+            client = _config_cache["client"]
+        if client is not None:
+            return client
+        client = SlurmClient.from_config(config_only=True)
+        with _config_lock:
+            if _config_cache["signature"] == signature:
+                _config_cache["client"] = client
+        return client
 
 
 def invalidate_workflow_config():
@@ -783,7 +798,14 @@ def get_workflow_metadata(request, conn=None, **kwargs):
         if cached is not None:
             return hit(cached)
 
-        metadata = _config_client().generic_descriptor_from_github(identifier)
+        client = _config_client()
+        target = identifier
+        if not repo_url and client.slurm_model_repos.get(
+                workflow_name) != github_url:
+            # The configuration changed between the lookup and the client:
+            # fetch the URL the cache key names, not the client's own.
+            target = github_url
+        metadata = client.generic_descriptor_from_github(target)
         if repo_url:
             enriched = {**metadata, "githubUrl": repo_url}
         else:

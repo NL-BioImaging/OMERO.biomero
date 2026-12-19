@@ -1341,3 +1341,48 @@ class WorkflowConfigReadTests(TestCase):
                          {"gpuDefault": True, "gpuPerRun": True})
         self.assertEqual(data["computeOptions"]["wfb"],
                          {"gpuDefault": False, "gpuPerRun": True})
+
+    def test_a_slow_client_build_does_not_block_the_parsed_config(self):
+        import threading
+        from biomero import SlurmClient
+        from omero_biomero import analyzer_views as av
+
+        started, release = threading.Event(), threading.Event()
+
+        def slow(**kw):
+            started.set()
+            release.wait(5)
+            return object()
+
+        with patch.object(SlurmClient, "from_config", side_effect=slow):
+            builder = threading.Thread(target=av._config_client)
+            builder.start()
+            self.assertTrue(started.wait(5))
+            done = []
+            reader = threading.Thread(
+                target=lambda: done.append(av._workflow_config()))
+            reader.start()
+            reader.join(2)
+            finished = not reader.is_alive()
+            release.set()
+            builder.join(5)
+        self.assertTrue(finished, "the parsed config waited for the build")
+
+    def test_a_failed_client_build_is_tried_again(self):
+        from biomero import SlurmClient
+        from omero_biomero import analyzer_views as av
+
+        with patch.object(SlurmClient, "from_config",
+                          side_effect=[RuntimeError("GitHub"), object()]):
+            with self.assertRaises(RuntimeError):
+                av._config_client()
+            self.assertIsNotNone(av._config_client())
+
+    def test_inject_gpu_flag_follows_the_environment(self):
+        import os
+        from omero_biomero import analyzer_views as av
+
+        name = av.SlurmClient._CONFIG_ENV_VARS[("SLURM", "inject_gpu_flag")][0]
+        self.assertTrue(av._workflow_config().inject_gpu_flag)
+        with patch.dict(os.environ, {name: "false"}):
+            self.assertFalse(av._workflow_config().inject_gpu_flag)

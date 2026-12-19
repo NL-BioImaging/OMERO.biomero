@@ -199,6 +199,8 @@ export const AppProvider = ({ children }) => {
     workflowMetadata: null,
     capabilities: {},
     workflowStatusTooltipShown: false,
+    // Set by Analyze > Status: the run to find in Run > Previous runs.
+    reuseRunQuery: null,
     inputDatasets: [],
     // Full image lists of the selected input datasets and plates, by tree key.
     inputContainerImages: {},

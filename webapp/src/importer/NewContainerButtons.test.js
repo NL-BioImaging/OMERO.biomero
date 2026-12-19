@@ -17,7 +17,10 @@ jest.mock("./components/NewContainerOverlay", () => ({ isNewContainerOverlayOpen
 const renderImporter = () => {
   useAppContext.mockReturnValue({
     state: {
-      user: { isAdmin: false, active_group_id: 3, groups: [{ id: 3, name: "Lab A" }] },
+      user: {
+        isAdmin: false, active_group_id: 3, groups: [{ id: 3, name: "Lab A" }],
+        member_of_groups: [{ id: 3, name: "Lab A" }],
+      },
       urls: { dashboard_imports: "" },
       config: { UPLOADER: { enabled: true } },
       groupFolderMappings: { 3: { folder: "root" } },

@@ -7,7 +7,10 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import ImporterApp from "./ImporterApp";
 
 const mockState = {
-  user: { active_group_id: 7, isAdmin: false, groups: [{ id: 7, name: "lab" }] },
+  user: {
+    active_group_id: 7, isAdmin: false, groups: [{ id: 7, name: "lab" }],
+    member_of_groups: [{ id: 7, name: "lab" }],
+  },
   // No group folder mapping for the active group.
   groupFolderMappings: {},
   config: { UPLOADER: { enabled: true, upload_to_group_folder: true } },

@@ -56,7 +56,7 @@ setup(
         "biomero-schema>=0.3.0,<0.4",
         "configupdater>=3.2,<4",
         "sqlalchemy>=2,<3",
-        "biomero-importer[identity]>=1.5.0,<2",
+        "biomero-importer[identity]>=1.5.1,<2",
         "convertleica-file-browser>=1.7.4,<2",
     ],
     python_requires=">=3.12",

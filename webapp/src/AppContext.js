@@ -596,6 +596,7 @@ export const AppProvider = ({ children }) => {
           ...formattedData,
         },
       });
+      return true;
     } catch (err) {
       // Attempt to surface backend-provided error message (e.g. ambiguous special files) to the user
       const serverMsg = err?.response?.data; // axios error shape
@@ -616,6 +617,7 @@ export const AppProvider = ({ children }) => {
         icon: "error",
         message: `Failed to load folder data: ${displayMessage}`,
       });
+      return false;
     } finally {
       setLoading(false);
     }

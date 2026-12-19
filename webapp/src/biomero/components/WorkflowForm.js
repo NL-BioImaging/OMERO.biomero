@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from "react";
-import { FormGroup, InputGroup, NumericInput, Switch, HTMLSelect, Intent, Tag, Callout, Divider, Tooltip, Icon, Collapse, Button } from "@blueprintjs/core";
+import { FormGroup, InputGroup, NumericInput, Switch, HTMLSelect, Intent, Tag, Callout, Spinner, Divider, Tooltip, Icon, Collapse, Button } from "@blueprintjs/core";
 import { useAppContext } from "../../AppContext";
 import { HistoryFieldCue, WorkflowStepIntro } from "./HistoryFeedback";
-import { parseWorkflowList } from "../workflowModes";
+import { parseWorkflowList, isServerManagedInput, versionRepoUrl, compareDescriptorInputs } from "../workflowModes";
+import { fetchWorkflowMetadataCached } from "../../apiService";
 import ComputeResourceChoice, { findGpuInput, gpuChoiceDefault } from "./ComputeResourceChoice";
+
+const VERSION_CHECK_IDLE = { status: "idle" };
 
 const WorkflowForm = () => {
   const { state, updateState } = useAppContext();
   const [selectedVersion, setSelectedVersion] = useState(state.formData?.version || "");
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [versionCheck, setVersionCheck] = useState(VERSION_CHECK_IDLE);
 
   const ghURL = state.selectedWorkflow?.githubUrl;
   const versionMatch = ghURL?.match(/\/tree\/(v[\d.]+)/);
@@ -127,6 +131,58 @@ const WorkflowForm = () => {
     }
   }, [selectedVersion, workflowMetadata]);
 
+  // The form and the run use the configured version's parameters, so compare
+  // another selected version's descriptor and warn; a stale response is dropped.
+  useEffect(() => {
+    // An empty selection is the moment before the configured version is defaulted; nothing to compare yet.
+    const selectedVersionUrl = selectedVersion && selectedVersion !== configuredVersion && workflowMetadata
+      ? versionRepoUrl(ghURL, selectedVersion) : null;
+    if (!selectedVersionUrl) {
+      setVersionCheck(VERSION_CHECK_IDLE);
+      return undefined;
+    }
+    let current = true;
+    setVersionCheck({ status: "loading" });
+    fetchWorkflowMetadataCached(selectedVersionUrl)
+      .then((selectedMetadata) => {
+        // An answer without inputs is not a descriptor; comparing it would report every parameter as removed.
+        if (!Array.isArray(selectedMetadata?.inputs)) throw new Error("Descriptor without inputs");
+        if (current) {
+          setVersionCheck({
+            status: "done",
+            changes: compareDescriptorInputs(workflowMetadata.inputs, selectedMetadata.inputs),
+          });
+        }
+      })
+      .catch((error) => {
+        console.warn(`Could not compare parameters of ${selectedVersion}`, error);
+        if (current) setVersionCheck({ status: "failed" });
+      });
+    return () => { current = false; };
+  }, [selectedVersion, configuredVersion, ghURL, workflowMetadata]);
+
+  const renderVersionCheck = () => {
+    const { status, changes } = versionCheck;
+    if (status === "failed") {
+      return (
+        <Callout intent={Intent.NONE}>
+          The parameters of {selectedVersion} could not be compared with those of {configuredVersion}.
+        </Callout>
+      );
+    }
+    const differences = [["Removed", changes?.removed], ["New", changes?.added], ["Changed", changes?.changed]]
+      .filter(([, names]) => names?.length);
+    if (status !== "done" || differences.length === 0) return null;
+    return (
+      <Callout intent={Intent.WARNING}>
+        {selectedVersion} has other parameters than the configured version {configuredVersion}.{" "}
+        {differences.map(([label, names]) => `${label}: ${names.join(", ")}.`).join(" ")}{" "}
+        This form and the run use the parameters of {configuredVersion}; ask an administrator
+        to configure {selectedVersion} to use its parameters.
+      </Callout>
+    );
+  };
+
   // Apply admin/descriptor tags to the existing script inputs.
   useEffect(() => {
     if (workflowName) {
@@ -164,9 +220,7 @@ const WorkflowForm = () => {
 
   const renderFormFields = () => {
     const visibleInputs = workflowMetadata.inputs
-      .filter((input) => !input.id.startsWith("cytomine"))
-      .filter((input) => !input["set-by-server"])
-      .filter((input) => !input["output-dir-set"]);
+      .filter((input) => !isServerManagedInput(input));
 
     const beginnerInputs = visibleInputs.filter((inp) => inp.mode !== "advanced");
     const advancedInputs = visibleInputs.filter((inp) => inp.mode === "advanced");
@@ -438,6 +492,8 @@ const WorkflowForm = () => {
     );
   };
 
+  const versionNotice = renderVersionCheck();
+
   return (
     <form>
       <h2>{workflowMetadata.name || workflowMetadata.workflow}</h2>
@@ -488,9 +544,12 @@ const WorkflowForm = () => {
               {getVersionStatus(selectedVersion).message}
             </Tag>
           )}
+          {versionCheck.status === "loading" && <Spinner size={16} />}
         </div>
       </FormGroup>
       
+      {versionNotice && <FormGroup helperText="">{versionNotice}</FormGroup>}
+
       {/* Warning callouts - only show critical ones inline */}
       {!slurmOnline && (
         <FormGroup helperText="">

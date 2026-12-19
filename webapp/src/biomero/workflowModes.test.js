@@ -1,6 +1,8 @@
 import {
   getWorkflowModes,
   isWorkflowAvailableInTab,
+  versionRepoUrl,
+  compareDescriptorInputs,
 } from "./workflowModes";
 
 describe("workflow modes", () => {
@@ -52,5 +54,37 @@ describe("workflow modes", () => {
 
     expect(modes.supportsImages).toBe(true);
     expect(modes.supportsPlates).toBe(false);
+  });
+});
+
+describe("descriptor versions", () => {
+  test.each([
+    ["https://github.com/o/r/tree/v0.5.0", "https://github.com/o/r/tree/v0.6.2"],
+    ["https://github.com/o/r/tree/v0.5.0/config.yaml", "https://github.com/o/r/tree/v0.6.2/config.yaml"],
+    ["https://github.com/o/r", null],
+    [undefined, null],
+  ])("derives the URL of another version from %s", (configured, expected) => {
+    expect(versionRepoUrl(configured, "v0.6.2")).toBe(expected);
+  });
+
+  test("lists removed, new and changed parameters by name, ignoring server inputs", () => {
+    const configured = [
+      { id: "keep", type: "integer" }, { id: "gone", name: "Gone one" },
+      { id: "kind", type: "string", "value-choices": ["a", "b"] },
+      { id: "flag", "command-line-flag": "--x" }, { id: "cytomine_host" },
+    ];
+    const selected = [
+      { id: "keep", type: "float" }, { id: "fresh", name: "Fresh" },
+      { id: "kind", type: "string", "value-choices": ["a"] },
+      { id: "flag", "command-line-flag": "--y" }, { id: "output", "set-by-server": true },
+    ];
+    expect(compareDescriptorInputs(configured, selected)).toEqual({
+      removed: ["Gone one"], added: ["Fresh"], changed: ["keep", "kind", "flag"],
+    });
+  });
+
+  test("reports nothing for identical inputs", () => {
+    const inputs = [{ id: "a", type: "string", "value-choices": ["x"] }];
+    expect(compareDescriptorInputs(inputs, [...inputs])).toEqual({ removed: [], added: [], changed: [] });
   });
 });

@@ -42,6 +42,11 @@ urlpatterns = [
         admin_views.admin_config,
         name="admin_config",
     ),
+    path(
+        "api/admin/workflow-resources/",
+        admin_views.workflow_resources,  # GET (admin): configured Slurm resources
+        name="admin_workflow_resources",
+    ),
     # Analyzer API under /api/analyzer/
     path(
         "api/analyzer/workflows/",

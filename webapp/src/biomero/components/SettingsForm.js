@@ -22,6 +22,7 @@ import ModelCard from "./ModelCard.js";
 import ConverterCard from "./ConverterCard.js";
 import DocumentationLink from "./DocumentationLink";
 import AdminScriptLink from "./AdminScriptLink";
+import WorkflowResources from "./WorkflowResources";
 import { ADMIN_HELP } from "../adminHelp";
 import { checkModelVersions, clearGitHubCache, slugify, fetchWorkflowMetadata } from "../../apiService";
 import { getDeletedConfigOptions, validateWorkflowRows } from "../configAdmin";
@@ -1367,6 +1368,9 @@ const SettingsForm = () => {
           >
             Add Parameter
           </Button>
+        </CollapsibleSection>
+        <CollapsibleSection documentation={ADMIN_HELP.gpu} title={<span className="inline-flex items-center gap-1">Resources per workflow <RuntimeIcon /></span>} nested>
+          <WorkflowResources />
         </CollapsibleSection>
       </CollapsibleSection>
       {state.ui?.shallow_zarr_enabled && (

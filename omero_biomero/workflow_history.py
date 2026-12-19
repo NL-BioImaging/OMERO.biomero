@@ -362,18 +362,28 @@ def _restore_destinations(conn, config):
             'Choose an output destination before submitting.')
 
 
-def _batch_children(tracker, parent, tasks):
-    links = [(UUID(str(t.params['child_workflow_id'])), int(t.params['batch_index']) + 1)
-             for t in tasks if isinstance(t.params, dict)
-             and 'child_workflow_id' in t.params and 'batch_index' in t.params]
+def _batch_links(tasks):
+    """(child workflow id, 1-based batch index) of the batch tasks of a batched parent."""
+    return [(UUID(str(t.params['child_workflow_id'])), int(t.params['batch_index']) + 1)
+            for t in tasks if isinstance(t.params, dict)
+            and 'child_workflow_id' in t.params and 'batch_index' in t.params]
+
+
+def _visible_batch_statuses(tracker, parent, links):
+    """The status of each batch workflow the parent's user and group can see."""
     if not links:
-        return []
+        return {}
     table = WorkflowProgressView.__table__
     with tracker.factory.datastore.engine.connect() as db:
         rows = db.execute(select(table.c.workflow_id, table.c.status).where(
             table.c.workflow_id.in_([uid for uid, _ in links]),
             table.c.user == parent.user, table.c.group == parent.group)).mappings()
-        visible = {row['workflow_id']: row['status'] for row in rows}
+        return {row['workflow_id']: row['status'] for row in rows}
+
+
+def _batch_children(tracker, parent, tasks):
+    links = _batch_links(tasks)
+    visible = _visible_batch_statuses(tracker, parent, links)
     return [{'workflow_id': str(uid), 'index': index, 'status': visible[uid]}
             for uid, index in sorted(links, key=lambda link: link[1]) if uid in visible]
 
@@ -419,17 +429,28 @@ def _batch_context(tracker, run, tasks, config, conn):
         return
 
 
-def _step_status(task, run_status):
-    """A task the cancel closed shows CANCELLED in a cancelled run: it recorded that status before it failed."""
+def _step_status(task, run_status, batch_status=None):
+    """A task the cancel closed shows CANCELLED in a cancelled run: it recorded that status before it failed.
+
+    A batch task of a cancelled batched parent is failed without that status; its batch workflow says
+    whether the cancel reached it.
+    """
     if task.failed:
-        return wfs.CANCELLED if run_status == wfs.CANCELLED and task.status == wfs.CANCELLED else wfs.FAILED
+        cancelled = task.status == wfs.CANCELLED or batch_status == wfs.CANCELLED
+        return wfs.CANCELLED if run_status == wfs.CANCELLED and cancelled else wfs.FAILED
     return wfs.DONE if task.completed else (task.status or wfs.RUNNING)
 
 
-def _steps(tracker, tasks, run_status):
+def _steps(tracker, run, tasks, run_status):
     """The run's tasks with their times and Slurm jobs, read from the projection tables."""
     if not tasks:
         return []
+    batch_status = {}
+    if run_status == wfs.CANCELLED:
+        visible = _visible_batch_statuses(tracker, run, _batch_links(tasks))
+        batch_status = {task.id: visible.get(UUID(str(task.params['child_workflow_id'])))
+                        for task in tasks if isinstance(task.params, dict)
+                        and 'child_workflow_id' in task.params and 'batch_index' in task.params}
     task_ids = [task.id for task in tasks]
     execution, job, progress = TaskExecution.__table__, JobView.__table__, JobProgressView.__table__
     with tracker.factory.datastore.engine.connect() as db:
@@ -445,7 +466,7 @@ def _steps(tracker, tasks, run_status):
         timing = times.get(task.id)
         steps.append({
             'task_id': str(task.id), 'name': task.task_name, 'version': task.task_version,
-            'status': _step_status(task, run_status),
+            'status': _step_status(task, run_status, batch_status.get(task.id)),
             'started': _utc_timestamp(timing['start_time']) if timing else None,
             'ended': _utc_timestamp(timing['end_time']) if timing else None,
             'jobs': [{'slurm_job_id': row['slurm_job_id'], 'state': row['status'], 'progress': row['progress']}
@@ -601,7 +622,7 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
             if event is not None:
                 config['ended'] = event.timestamp
                 config['error'] = getattr(event, 'error_message', None)
-            config['steps'] = _steps(tracker, tasks, config['status'])
+            config['steps'] = _steps(tracker, run, tasks, config['status'])
             config.update(_phase_summary(config['status'], config['steps']))
             _close_steps(config['status'], config['steps'])
             if light:

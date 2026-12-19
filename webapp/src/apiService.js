@@ -89,6 +89,13 @@ export const fetchWorkflowHistoryDetail = (id, signal, light = false) =>
   apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/`,
     "GET", null, { signal, ...(light ? { params: { light: 1 } } : {}) });
 
+// Ask a run to stop. The answer is the cancel outcome ("requested", "already_requested" or "finished")
+// with a message to show as it is; any other status is an error.
+export const cancelWorkflowRun = (id, reason = "") =>
+  apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/cancel/`,
+    "POST", reason ? { reason } : null,
+    { validateStatus: status => [200, 202, 409].includes(status) });
+
 export const fetchWorkflowHistoryOutputs = (id, cursor, signal) =>
   apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/outputs/`,
     "GET", null, { params: { cursor }, signal });

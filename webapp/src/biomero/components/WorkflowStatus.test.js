@@ -7,11 +7,12 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import WorkflowStatus from "./WorkflowStatus";
 import {
-  fetchWorkflowHistory, fetchWorkflowHistoryDetail, fetchWorkflowHistoryLog, fetchWorkflowJobs, fetchWorkflowStats,
+  cancelWorkflowRun, fetchWorkflowHistory, fetchWorkflowHistoryDetail, fetchWorkflowHistoryLog, fetchWorkflowJobs, fetchWorkflowStats,
 } from "../../apiService";
 import { POLL_INTERVAL_MS } from "../../shared/usePolling";
 
 jest.mock("../../apiService", () => ({
+  cancelWorkflowRun: jest.fn(),
   fetchWorkflowHistory: jest.fn(), fetchWorkflowHistoryDetail: jest.fn(), fetchWorkflowHistoryLog: jest.fn(),
   fetchWorkflowJobs: jest.fn(), fetchWorkflowStats: jest.fn(),
 }));
@@ -35,7 +36,7 @@ const lastParams = () => fetchWorkflowHistory.mock.calls[fetchWorkflowHistory.mo
 
 beforeEach(() => {
   jest.useFakeTimers();
-  [fetchWorkflowHistory, fetchWorkflowHistoryDetail, fetchWorkflowHistoryLog, fetchWorkflowJobs, fetchWorkflowStats].forEach(mock => mock.mockReset());
+  [cancelWorkflowRun, fetchWorkflowHistory, fetchWorkflowHistoryDetail, fetchWorkflowHistoryLog, fetchWorkflowJobs, fetchWorkflowStats].forEach(mock => mock.mockReset());
   fetchWorkflowStats.mockResolvedValue({ by_workflow: [{ name: "cellpose", version: "v1.2", runs: 3, average_seconds: 300 }],
     per_day: [{ day: "2026-12-01", runs: 3 }], jobs_by_state: [{ state: "COMPLETED", jobs: 3 }] });
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
@@ -224,4 +225,151 @@ test("the output of the script that started the run is linked for its owner, the
   await settle();
   expect(fetchWorkflowHistoryLog).toHaveBeenCalledWith(ID, expect.any(AbortSignal));
   expect(screen.getByText("run started")).toBeInTheDocument();
+});
+
+describe("aborting a run", () => {
+  const RUNNING = run({ status: "RUNNING", progress: "10%", can_cancel: true });
+  const OTHER_ID = "bbbbbbbb-1111-2222-3333-444444444444";
+
+  test("Abort is offered only where the server says can_cancel", async () => {
+    fetchWorkflowHistory.mockResolvedValue(page([RUNNING,
+      run({ workflow_id: OTHER_ID, status: "RUNNING", can_cancel: false }),
+      run({ workflow_id: "cccccccc-1111-2222-3333-444444444444", status: "DONE", can_cancel: false })]));
+    render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+    await settle();
+    expect(screen.getAllByRole("button", { name: /^Abort run/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Abort run aaaaaaaa" })).toBeInTheDocument();
+  });
+
+  test("asks for confirmation, sends the reason, shows the answer and then refreshes with the run cancelling", async () => {
+    fetchWorkflowHistory.mockResolvedValue(page([RUNNING]));
+    cancelWorkflowRun.mockResolvedValue({ outcome: "requested", message: "Cancel requested. The run stops at its next step." });
+    render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+    await settle();
+    userEvent.click(screen.getByRole("button", { name: "Abort run aaaaaaaa" }));
+    expect(screen.getByText("Abort this run?")).toBeInTheDocument();
+    expect(cancelWorkflowRun).not.toHaveBeenCalled();
+    userEvent.type(screen.getByLabelText("Reason (optional)"), " wrong diameter ");
+    const calls = fetchWorkflowHistory.mock.calls.length;
+    userEvent.click(screen.getByRole("button", { name: "Abort run" }));
+    await settle();
+    expect(cancelWorkflowRun).toHaveBeenCalledWith(ID, "wrong diameter");
+    expect(screen.getByRole("status")).toHaveTextContent("Cancel requested. The run stops at its next step.");
+    expect(fetchWorkflowHistory.mock.calls.length).toBe(calls + 1);
+    userEvent.click(screen.getByRole("button", { name: "Done" }));
+    await settle();
+    expect(screen.getByRole("row", { name: /CANCELLING/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Abort run/ })).not.toBeInTheDocument();
+  });
+
+  test("Keep running closes the dialog without asking the server", async () => {
+    fetchWorkflowHistory.mockResolvedValue(page([RUNNING]));
+    render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+    await settle();
+    userEvent.click(screen.getByRole("button", { name: "Abort run aaaaaaaa" }));
+    userEvent.click(screen.getByRole("button", { name: "Keep running" }));
+    await act(async () => { jest.advanceTimersByTime(500); });
+    expect(cancelWorkflowRun).not.toHaveBeenCalled();
+    expect(screen.queryByText("Abort this run?")).not.toBeInTheDocument();
+  });
+
+  test("a refusal stays in the dialog and the run keeps its Abort button", async () => {
+    fetchWorkflowHistory.mockResolvedValue(page([RUNNING]));
+    cancelWorkflowRun.mockRejectedValue({ response: { data: { error: "Run not found." } } });
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+    await settle();
+    userEvent.click(screen.getByRole("button", { name: "Abort run aaaaaaaa" }));
+    userEvent.click(screen.getByRole("button", { name: "Abort run" }));
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent("Run not found.");
+    userEvent.click(screen.getByRole("button", { name: "Keep running" }));
+    expect(screen.getByRole("row", { name: /RUNNING/ })).toBeInTheDocument();
+  });
+
+  test("a run that finished meanwhile is not marked cancelling", async () => {
+    fetchWorkflowHistory.mockResolvedValue(page([RUNNING]));
+    cancelWorkflowRun.mockResolvedValue({ outcome: "finished", message: "This run already finished; there is nothing to cancel." });
+    render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+    await settle();
+    userEvent.click(screen.getByRole("button", { name: "Abort run aaaaaaaa" }));
+    userEvent.click(screen.getByRole("button", { name: "Abort run" }));
+    await settle();
+    expect(screen.getByRole("status")).toHaveTextContent("already finished");
+    userEvent.click(screen.getByRole("button", { name: "Done" }));
+    await settle();
+    expect(screen.queryByRole("row", { name: /CANCELLING/ })).not.toBeInTheDocument();
+  });
+
+  test("shows cancelling and cancelled runs with their own tag, tint and filter", async () => {
+    fetchWorkflowHistory.mockResolvedValue(page([
+      run({ status: "CANCELLING", progress: "40%", can_cancel: false }),
+      run({ workflow_id: OTHER_ID, status: "CANCELLED", progress: "40%", can_cancel: false })]));
+    render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+    await settle();
+    expect(screen.getByRole("row", { name: /CANCELLING/ })).toBeInTheDocument();
+    expect(screen.getByRole("row", { name: /CANCELLED/ })).toHaveClass("bg-yellow-50");
+    expect(screen.queryByRole("button", { name: /^Abort run/ })).not.toBeInTheDocument();
+    userEvent.selectOptions(screen.getByRole("combobox"), "cancelled");
+    await settle();
+    expect(lastParams()).toMatchObject({ status: "cancelled" });
+  });
+
+  test("the run detail offers Abort when it can_cancel and refreshes completely after the answer", async () => {
+    fetchWorkflowHistory.mockResolvedValue(page([RUNNING]));
+    fetchWorkflowHistoryDetail.mockResolvedValueOnce(detail({ status: "RUNNING", phase: "RUNNING", can_cancel: true, cancel_requested: false }))
+      .mockResolvedValue(detail({ status: "RUNNING", phase: "RUNNING", can_cancel: false, cancel_requested: true,
+        cancel_reason: "wrong diameter", cancel_requested_by_name: "Alice Owner" }));
+    cancelWorkflowRun.mockResolvedValue({ outcome: "requested", message: "Cancel requested." });
+    render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+    await settle();
+    userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+    await settle();
+    // The list row has an Abort button too; the drawer's comes last.
+    userEvent.click(screen.getAllByRole("button", { name: /^Abort run/ }).pop());
+    userEvent.click(screen.getByRole("button", { name: "Abort run" }));
+    await settle();
+    await settle();
+    expect(fetchWorkflowHistoryDetail.mock.calls[fetchWorkflowHistoryDetail.mock.calls.length - 1][2]).toBe(false);
+    expect(screen.getByText(/Requested by Alice Owner\. Reason: wrong diameter/)).toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: /^Abort run/ })).toHaveLength(0);
+    expect(screen.getAllByText("CANCELLING").length).toBeGreaterThan(1);
+  });
+
+  test("a cancelled run's detail names who stopped it and has no failure hint", async () => {
+    fetchWorkflowHistory.mockResolvedValue(page([run({ status: "CANCELLED" })]));
+    fetchWorkflowHistoryDetail.mockResolvedValue(detail({
+      status: "CANCELLED", phase: null, failed_phase: "RUNNING", cancel_requested: true, can_cancel: false,
+      cancel_requested_by_name: "Alice Owner", cancel_reason: null,
+      steps: [{ task_id: "t1", name: "cellpose", version: "v1.2", status: "CANCELLED", started: "2026-12-01T10:00:00Z",
+        ended: null, error: null, jobs: [] }],
+    }));
+    render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+    await settle();
+    userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+    await settle();
+    expect(screen.getByText(/This run was cancelled\. Requested by Alice Owner\./)).toBeInTheDocument();
+    expect(screen.queryByText("The analysis failed on the cluster.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Abort run/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reuse settings" })).toBeInTheDocument();
+  });
+
+  test("the answer stays readable when a refresh makes the run no longer cancellable", async () => {
+    fetchWorkflowHistory.mockResolvedValueOnce(page([RUNNING]))
+      .mockResolvedValue(page([run({ status: "CANCELLING", can_cancel: false })]));
+    fetchWorkflowHistoryDetail.mockResolvedValueOnce(detail({ status: "RUNNING", phase: "RUNNING", can_cancel: true }))
+      .mockResolvedValue(detail({ status: "RUNNING", phase: "RUNNING", can_cancel: false, cancel_requested: true }));
+    cancelWorkflowRun.mockResolvedValue({ outcome: "requested", message: "Cancel requested." });
+    render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+    await settle();
+    userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+    await settle();
+    userEvent.click(screen.getAllByRole("button", { name: /^Abort run/ }).pop());
+    userEvent.click(screen.getByRole("button", { name: "Abort run" }));
+    await settle();
+    await act(async () => { jest.advanceTimersByTime(POLL_INTERVAL_MS); });
+    await settle();
+    expect(screen.getByText("Cancel requested.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
+  });
 });

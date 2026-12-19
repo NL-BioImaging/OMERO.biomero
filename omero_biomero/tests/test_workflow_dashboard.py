@@ -94,13 +94,15 @@ class WorkflowListTests(ProjectionStoreCase):
         self.assertEqual((data["runs"][0]["user_name"], data["runs"][0]["group_name"]), ("1", "2"))
 
     def test_status_filter(self):
-        running, done, failed = (self.run_row(2, status="RUNNING"), self.run_row(3, status="DONE"),
-                                 self.run_row(4, status="FAILED"))
+        running, done, failed, cancelled, cancelling = (
+            self.run_row(2, status="RUNNING"), self.run_row(3, status="DONE"), self.run_row(4, status="FAILED"),
+            self.run_row(5, status="CANCELLED"), self.run_row(6, status="CANCELLING"))
         ids = lambda status: [run["workflow_id"] for run in self.call(history.workflow_history_list, {"status": status})[1]["runs"]]
-        self.assertEqual(ids("active"), [running])
+        self.assertEqual(ids("active"), [cancelling, running])
         self.assertEqual(ids("done"), [done])
         self.assertEqual(ids("failed"), [failed])
-        self.assertEqual(len(ids("all")), 3)
+        self.assertEqual(ids("cancelled"), [cancelled])
+        self.assertEqual(len(ids("all")), 5)
         self.assertEqual(self.call(history.workflow_history_list, {"status": "bogus"})[0], 400)
 
     def test_date_filter_reads_the_stored_utc_time_in_any_zone(self):

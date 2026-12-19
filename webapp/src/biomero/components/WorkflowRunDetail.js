@@ -9,6 +9,7 @@ import FailureSummary from "../../shared/components/FailureSummary";
 import LogExcerpt from "../../shared/components/LogExcerpt";
 import { durationLabel, originalFileUrl, startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
 import usePolling, { useNow } from "../../shared/usePolling";
+import AbortRunButton from "./AbortRunButton";
 import { GPU_INPUT_ID } from "./ComputeResourceChoice";
 import { RunDataTabs, statusIntent } from "./PreviousRuns";
 import { workflowFailureHint } from "../workflowFailureHints";
@@ -19,14 +20,15 @@ export const FINAL_STATUSES = ["DONE", "FAILED", "CANCELLED"];
 /** The phases of a run as a step indicator: finished, current, failed and still to come. */
 function PhaseStepper({ detail }) {
   const reached = detail.phases.indexOf(detail.status === "DONE" ? "DONE" : detail.phase || detail.failed_phase);
+  const stopped = detail.status === "CANCELLED";
   return <ol aria-label="Progress" className="list-none p-0 m-0 flex flex-wrap items-center gap-2">
     {detail.phases.map((phase, index) => {
-      const failed = detail.status === "FAILED" && index === reached;
+      const failed = ["FAILED", "CANCELLED"].includes(detail.status) && index === reached;
       const done = index < reached || detail.status === "DONE";
       const current = !failed && !done && index === reached;
       return <li key={phase} aria-current={current ? "step" : undefined}>
-        <Tag round minimal={!current && !failed} intent={failed ? "danger" : current ? "primary" : done ? "success" : "none"}
-          icon={failed ? "error" : current ? "refresh" : done ? "tick" : "circle"}>{PHASE_LABELS[phase] || phase}</Tag>
+        <Tag round minimal={!current && !failed} intent={failed ? (stopped ? "warning" : "danger") : current ? "primary" : done ? "success" : "none"}
+          icon={failed ? (stopped ? "ban-circle" : "error") : current ? "refresh" : done ? "tick" : "circle"}>{PHASE_LABELS[phase] || phase}</Tag>
       </li>;
     })}
   </ol>;
@@ -48,7 +50,7 @@ function StepsTable({ steps }) {
 }
 
 /** One run: phase stepper, steps with their Slurm jobs, results and, when it failed, what to do. */
-export default function WorkflowRunDetail({ id, isAdmin, onReuse }) {
+export default function WorkflowRunDetail({ id, isAdmin, onReuse, onCancelAnswered }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
   const full = useRef(false);
@@ -71,18 +73,22 @@ export default function WorkflowRunDetail({ id, isAdmin, onReuse }) {
   }, [id]);
   const loadLog = useCallback(signal => fetchWorkflowHistoryLog(id, signal), [id]);
   const running = !(detail && FINAL_STATUSES.includes(detail.status));
-  usePolling(load, running);
+  const reload = usePolling(load, running);
+  // Read the whole run once more: who asked to cancel and why only come with a complete answer.
+  const cancelAnswered = outcome => { full.current = false; reload(); onCancelAnswered?.(outcome); };
   const now = useNow(running);
   if (error && !detail) return <Callout intent="danger" icon="error">{error}</Callout>;
   if (!detail) return <Spinner size={24} aria-label="Loading run" />;
   const failedDetails = [detail.error, ...detail.steps.filter(step => step.error).map(step => `${step.name}: ${step.error}`)]
     .filter(Boolean).join("\n");
   const usesGpu = detail.form[GPU_INPUT_ID];
+  // A cancel is a request: the status view shows it when the run writes next, the run itself knows at once.
+  const status = detail.cancel_requested && !FINAL_STATUSES.includes(detail.status) ? "CANCELLING" : detail.status;
   return (
     <div className="p-4 flex flex-col gap-3">
       {error && <Callout intent="warning" compact role="status">The details could not be refreshed.</Callout>}
       <div className="flex flex-wrap items-center gap-2">
-        <Tag intent={statusIntent(detail.status)}>{detail.status}</Tag>
+        <Tag intent={statusIntent(status)}>{status}</Tag>
         <strong>{detail.workflow_name}</strong><span className="bp5-text-muted">{detail.form.version}</span>
         <a href={workflowSearchUrl(detail.workflow_id)} target="_blank" rel="noopener noreferrer"
           className="font-mono text-xs break-all">{detail.workflow_id}</a>
@@ -92,6 +98,13 @@ export default function WorkflowRunDetail({ id, isAdmin, onReuse }) {
         {usesGpu !== undefined && ` · ${usesGpu ? "GPU" : "CPU"}`}
       </div>
       <PhaseStepper detail={detail} />
+      {["CANCELLING", "CANCELLED"].includes(status) && <Callout compact intent="warning" icon="ban-circle" role="status">
+        {status === "CANCELLING"
+          ? "A cancel was requested. The run stops at its next step and its Slurm jobs are cancelled."
+          : "This run was cancelled."}
+        {detail.cancel_requested_by_name && ` Requested by ${detail.cancel_requested_by_name}.`}
+        {detail.cancel_reason && ` Reason: ${detail.cancel_reason}`}
+      </Callout>}
       {detail.status === "FAILED" && <FailureSummary hint={workflowFailureHint(detail.failed_phase, detail.logs.length > 0)} details={failedDetails}>
         <Button intent="primary" icon="repeat" disabled={!!detail.rerun_error} onClick={() => onReuse(detail.workflow_id)}>Reuse settings</Button>
       </FailureSummary>}
@@ -115,6 +128,7 @@ export default function WorkflowRunDetail({ id, isAdmin, onReuse }) {
       <div className="flex flex-wrap gap-2">
         {detail.status === "DONE" && <Button icon="search" onClick={() => window.open(workflowSearchUrl(detail.workflow_id), "_blank", "noopener")}>
           Find results in OMERO</Button>}
+        <AbortRunButton offered={Boolean(detail.can_cancel)} id={detail.workflow_id} label={detail.workflow_id.slice(0, 8)} onAnswered={cancelAnswered} />}
         {detail.status !== "FAILED" && <Button icon="repeat" disabled={!!detail.rerun_error} onClick={() => onReuse(detail.workflow_id)}>Reuse settings</Button>}
       </div>
     </div>

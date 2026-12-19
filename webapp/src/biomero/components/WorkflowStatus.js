@@ -12,6 +12,7 @@ import useHistoryList from "../../shared/useHistoryList";
 import LiveElapsed from "../../shared/components/LiveElapsed";
 import { currentTaskLabel } from "../workflowPhases";
 import { statusIntent } from "./PreviousRuns";
+import AbortRunButton from "./AbortRunButton";
 import WorkflowJobs from "./WorkflowJobs";
 import WorkflowRunDetail, { FINAL_STATUSES } from "./WorkflowRunDetail";
 import WorkflowStats from "./WorkflowStats";
@@ -19,9 +20,9 @@ import WorkflowStats from "./WorkflowStats";
 // OMERO's own top bar is 35 px high; the drawer starts below it.
 const DRAWER_STYLE = { top: 35 };
 const STATUS_OPTIONS = [{ value: "all", label: "All statuses" }, { value: "active", label: "Running" },
-  { value: "done", label: "Done" }, { value: "failed", label: "Failed" }];
-const ROW_TINTS = { DONE: "bg-green-50", FAILED: "bg-red-50" };
-const STATUS_ICONS = { DONE: "tick-circle", FAILED: "error", CANCELLED: "ban-circle" };
+  { value: "done", label: "Done" }, { value: "failed", label: "Failed" }, { value: "cancelled", label: "Cancelled" }];
+const ROW_TINTS = { DONE: "bg-green-50", FAILED: "bg-red-50", CANCELLED: "bg-yellow-50" };
+const STATUS_ICONS = { DONE: "tick-circle", FAILED: "error", CANCELLING: "stop", CANCELLED: "ban-circle" };
 const column = (key, label, width, minWidth = 80, help) => ({ key, label, width, minWidth, help });
 
 // The stored progress text ("100%", "100") is shown as it is; only the bar parses it.
@@ -35,6 +36,8 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
   const [filters, setFilters] = useState(defaultFilters);
   const [openId, setOpenId] = useState(null);
   const [view, setView] = useState("runs");
+  // Runs whose cancel this page requested: the status view shows the request only when the run writes next.
+  const [requested, setRequested] = useState(() => new Set());
   const changeFilters = useCallback(patch => setFilters(previous => ({ ...previous, offset: 0, ...patch })), []);
   const params = useMemo(() => filtersToParams(filters), [filters]);
   const fetchRuns = useCallback((query, signal) => fetchWorkflowHistory(query.q, query.offset, signal, query), []);
@@ -47,11 +50,18 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
     column("workflow", "Workflow", 170, 100), column("progress", "Progress", 170, 100), column("task", "Current task", 160),
     column("started", "Started", 160, 110), column("elapsed", "Elapsed", 90),
     ...(showUsers ? [column("user", "User", 110)] : []), ...(showGroup ? [column("group", "Group", 110)] : []),
-    column("actions", "", 100, 80),
+    column("actions", "", 200, 80),
   ], [showUsers, showGroup]);
 
-  const renderRow = run => {
-    const final = FINAL_STATUSES.includes(run.status);
+  const answered = useCallback((id, outcome) => {
+    if (outcome !== "finished") setRequested(previous => new Set(previous).add(id));
+    list.reload();
+  }, [list]);
+
+  const renderRow = listed => {
+    const final = FINAL_STATUSES.includes(listed.status);
+    const cancelling = !final && requested.has(listed.workflow_id);
+    const run = cancelling ? { ...listed, status: "CANCELLING" } : listed;
     const fraction = progressFraction(run.progress);
     return <tr key={run.workflow_id} className={ROW_TINTS[run.status] || ""}>
       <td><Tag intent={statusIntent(run.status)} icon={STATUS_ICONS[run.status] || "refresh"}>{run.status}</Tag></td>
@@ -59,16 +69,20 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
         title={run.workflow_id}>{run.workflow_id.slice(0, 8)}</a></td>
       <td className="truncate" title={run.workflow_name}>{run.workflow_name}</td>
       <td>{fraction !== null && <ProgressBar value={fraction} stripes={false} animate={false}
-        intent={run.status === "FAILED" ? "danger" : run.status === "DONE" ? "success" : "primary"} />}
+        intent={{ FAILED: "danger", DONE: "success", CANCELLING: "warning", CANCELLED: "warning" }[run.status] || "primary"} />}
         <span className="text-xs">{run.progress}</span></td>
       <td className="truncate" title={currentTaskLabel(run)}>{currentTaskLabel(run)}</td>
       <td>{startedLabel(run.started)}</td>
       <td>{final ? "-" : <LiveElapsed started={run.started} active={active} />}</td>
       {showUsers && <td className="truncate">{run.user_name}</td>}
       {showGroup && <td className="truncate">{run.group_name}</td>}
-      <td><Button small minimal icon="list-detail-view" onClick={() => setOpenId(run.workflow_id)}
-        aria-label={`${run.status === "DONE" ? "Results" : "Details"} of run ${run.workflow_id.slice(0, 8)}`}>
-        {run.status === "DONE" ? "Results" : "Details"}</Button></td>
+      <td><div className="flex flex-wrap gap-1">
+        <Button small minimal icon="list-detail-view" onClick={() => setOpenId(run.workflow_id)}
+          aria-label={`${run.status === "DONE" ? "Results" : "Details"} of run ${run.workflow_id.slice(0, 8)}`}>
+          {run.status === "DONE" ? "Results" : "Details"}</Button>
+        <AbortRunButton small minimal offered={Boolean(run.can_cancel) && !cancelling} id={run.workflow_id} label={run.workflow_id.slice(0, 8)}
+          onAnswered={outcome => answered(run.workflow_id, outcome)} />}
+      </div></td>
     </tr>;
   };
 
@@ -97,7 +111,8 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
         </> : <WorkflowJobs active={active} isAdmin={isAdmin} />}
       </div>
       <Drawer isOpen={Boolean(openId)} onClose={() => setOpenId(null)} title="Run details" size="min(760px, 95%)" style={DRAWER_STYLE}>
-        {openId && <WorkflowRunDetail key={openId} id={openId} isAdmin={isAdmin} onReuse={id => { setOpenId(null); onReuse(id); }} />}
+        {openId && <WorkflowRunDetail key={openId} id={openId} isAdmin={isAdmin} onReuse={id => { setOpenId(null); onReuse(id); }}
+          onCancelAnswered={outcome => answered(openId, outcome)} />}
       </Drawer>
     </div>
   );

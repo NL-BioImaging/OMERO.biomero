@@ -37,11 +37,29 @@ class AnalyzerViewsTests(TestCase):
 
         av._local_descriptor_cache.clear()
         self.addCleanup(av._local_descriptor_cache.clear)
+        av.invalidate_workflow_config()
+        self.addCleanup(av.invalidate_workflow_config)
+
+    def _as_config(self, stub):
+        """Serve ``stub`` as the parsed configuration and the config client."""
+        instance = stub()
+        patches = [
+            patch("omero_biomero.analyzer_views._workflow_config",
+                  return_value=instance),
+            patch("omero_biomero.analyzer_views._config_client",
+                  return_value=instance),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return instance
 
     # Helper: stub SlurmClient context manager
     class _StubSlurmBase:
         slurm_model_images = {"wfA": "img"}
         slurm_model_repos = {"wfA": "https://github.com/org/wfA"}
+        slurm_model_use_gpu = {}
+        inject_gpu_flag = False
         _metadata = {"wfA": {"inputs": []}}
 
         def __enter__(self):
@@ -869,14 +887,14 @@ class AnalyzerViewsTests(TestCase):
     # --- list_workflows ---
     def test_list_workflows_success(self):
         class StubSlurm(self._StubSlurmBase):
-            slurm_model_images = {"wfA": "img", "wfB": "img2"}
+            slurm_model_repos = {"wfA": "https://x/a", "wfB": "https://x/b"}
             slurm_model_use_gpu = {"wfa": True}
             inject_gpu_flag = True
 
-        with patch("omero_biomero.analyzer_views.SlurmClient", StubSlurm):
-            view = _raw("list_workflows")
-            request = SimpleNamespace(method="GET")
-            resp = view(request)
+        self._as_config(StubSlurm)
+        view = _raw("list_workflows")
+        request = SimpleNamespace(method="GET")
+        resp = view(request)
         self.assertEqual(resp.status_code, 200)
         data = json.loads(resp.content)
         self.assertCountEqual(data["workflows"], ["wfA", "wfB"])
@@ -886,11 +904,8 @@ class AnalyzerViewsTests(TestCase):
         })
 
     def test_list_workflows_error(self):
-        class StubSlurmError(self._StubSlurmBase):
-            def __enter__(self):
-                raise RuntimeError("fail")
-
-        with patch("omero_biomero.analyzer_views.SlurmClient", StubSlurmError):
+        with patch("omero_biomero.analyzer_views._workflow_config",
+                   side_effect=RuntimeError("fail")):
             view = _raw("list_workflows")
             request = SimpleNamespace(method="GET")
             resp = view(request)
@@ -905,25 +920,24 @@ class AnalyzerViewsTests(TestCase):
 
     def test_get_workflow_metadata_not_found(self):
         class StubSlurm(self._StubSlurmBase):
-            slurm_model_images = {"other": "img"}
+            slurm_model_repos = {"other": "https://x/other"}
 
-        with patch("omero_biomero.analyzer_views.SlurmClient", StubSlurm):
-            view = _raw("get_workflow_metadata")
-            request = SimpleNamespace(method="GET", GET={}, headers={})
-            resp = view(request, name="wfA")
+        self._as_config(StubSlurm)
+        view = _raw("get_workflow_metadata")
+        request = SimpleNamespace(method="GET", GET={}, headers={})
+        resp = view(request, name="wfA")
         self.assertEqual(resp.status_code, 404)
 
     def test_get_workflow_metadata_success(self):
         class StubSlurm(self._StubSlurmBase):
-            slurm_model_images = {"wfA": "img"}
             _metadata = {
                 "wfA": {"inputs": [{"id": "p1", "type": "Number", "default-value": 1}]}
             }
 
-        with patch("omero_biomero.analyzer_views.SlurmClient", StubSlurm):
-            view = _raw("get_workflow_metadata")
-            request = SimpleNamespace(method="GET", GET={}, headers={})
-            resp = view(request, name="wfA")
+        self._as_config(StubSlurm)
+        view = _raw("get_workflow_metadata")
+        request = SimpleNamespace(method="GET", GET={}, headers={})
+        resp = view(request, name="wfA")
         self.assertEqual(resp.status_code, 200)
         data = json.loads(resp.content)
         self.assertIn("inputs", data)
@@ -943,7 +957,8 @@ class AnalyzerViewsTests(TestCase):
             method="GET", GET={"repo": repo} if repo else {}, headers=headers or {})
         conn = MagicMock()
         conn.isAdmin.return_value = admin
-        with patch("omero_biomero.analyzer_views.SlurmClient", stub), \
+        with self._config_of(stub), \
+                patch("omero_biomero.analyzer_views.SlurmClient", stub), \
                 patch.object(stub, "load_config", create=True, return_value=config):
             return _raw("get_workflow_metadata")(request, conn=conn, name=name), stub
 
@@ -974,7 +989,7 @@ class AnalyzerViewsTests(TestCase):
         request = SimpleNamespace(method="GET", GET={"repo": repo}, headers={})
         conn = MagicMock()
         conn.isAdmin.return_value = False
-        with patch("omero_biomero.analyzer_views.SlurmClient", self._StubSlurmBase):
+        with self._config_of(self._StubSlurmBase):
             resp = _raw("get_workflow_metadata")(request, conn=conn)
         self.assertEqual(resp.status_code, 403)
 
@@ -1005,7 +1020,8 @@ class AnalyzerViewsTests(TestCase):
                 conn = MagicMock()
                 conn.isAdmin.return_value = admin
                 stub = type("StubSlurm", (self._StubSlurmBase,), {"calls": []})
-                with patch("omero_biomero.analyzer_views.SlurmClient", stub):
+                with self._config_of(stub), patch(
+                        "omero_biomero.analyzer_views.SlurmClient", stub):
                     resp = _raw("get_workflow_metadata")(request, conn=conn)
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(len(stub.calls), expected_calls)
@@ -1043,7 +1059,7 @@ class AnalyzerViewsTests(TestCase):
         request = SimpleNamespace(method="GET", GET={"repo": repo}, headers={})
         conn = MagicMock()
         conn.isAdmin.return_value = False
-        with patch("omero_biomero.analyzer_views.SlurmClient", Failing):
+        with self._config_of(Failing):
             resp = _raw("get_workflow_metadata")(request, conn=conn)
         self.assertEqual(resp["X-Cache"], "STALE")
 
@@ -1080,12 +1096,26 @@ class AnalyzerViewsTests(TestCase):
         from django.core.cache.backends.dummy import DummyCache
 
         request = SimpleNamespace(method="GET", GET={}, headers={})
-        with patch("omero_biomero.analyzer_views.SlurmClient", stub), patch(
+        with self._config_of(stub), patch(
             "omero_biomero.analyzer_views.caches",
             {"default": default_cache or DummyCache("dummy", {})},
         ):
             resp = _raw("get_workflow_metadata")(request, conn=_member_conn(), name=name)
         return resp
+
+    def _config_of(self, stub):
+        """Context: ``stub`` is the parsed configuration and config client."""
+        from contextlib import ExitStack
+
+        instance = stub()
+        stack = ExitStack()
+        stack.enter_context(patch(
+            "omero_biomero.analyzer_views._workflow_config",
+            return_value=instance))
+        stack.enter_context(patch(
+            "omero_biomero.analyzer_views._config_client",
+            return_value=instance))
+        return stack
 
     def _counting_stub(self, repo="https://github.com/org/wfA/tree/v1.0.0",
                        fail=False):
@@ -1148,7 +1178,7 @@ class AnalyzerViewsTests(TestCase):
         admin = _member_conn()
         admin.isAdmin.return_value = True
 
-        with patch("omero_biomero.analyzer_views.SlurmClient", stub), patch(
+        with self._config_of(stub), patch(
             "omero_biomero.analyzer_views.caches",
             {"default": DummyCache("dummy", {})},
         ):
@@ -1190,14 +1220,58 @@ class AnalyzerViewsTests(TestCase):
         request = SimpleNamespace(
             method="GET", GET={"repo": "https://github.com/org/x"}, headers={})
         patched = {"default": DummyCache("dummy", {})}
-        with patch("omero_biomero.analyzer_views.SlurmClient", stub), patch(
+        with self._config_of(stub), patch(
                 "omero_biomero.analyzer_views.caches", patched):
             _raw("get_workflow_metadata")(request, conn=_admin_conn())
-        with patch("omero_biomero.analyzer_views.SlurmClient") as no_config, patch(
-                "omero_biomero.analyzer_views.caches", patched):
+        with patch("omero_biomero.analyzer_views._workflow_config") as no_config, \
+                patch("omero_biomero.analyzer_views._config_client") as no_client, \
+                patch("omero_biomero.analyzer_views.caches", patched):
             resp = _raw("get_workflow_metadata")(request, conn=_admin_conn())
         self.assertEqual(resp["X-Cache"], "HIT")
-        no_config.from_config.assert_not_called()
+        no_config.assert_not_called()
+        no_client.assert_not_called()
+
+    def test_workflow_metadata_name_hit_builds_no_slurm_client(self):
+        stub, calls = self._counting_stub()
+        self._cached_metadata_call(stub)
+        from django.core.cache.backends.dummy import DummyCache
+
+        instance = stub()
+        request = SimpleNamespace(method="GET", GET={}, headers={})
+        with patch("omero_biomero.analyzer_views._workflow_config",
+                   return_value=instance), \
+                patch("omero_biomero.analyzer_views._config_client") as no_client, \
+                patch("omero_biomero.analyzer_views.caches",
+                      {"default": DummyCache("dummy", {})}):
+            resp = _raw("get_workflow_metadata")(request, name="wfA")
+        self.assertEqual(resp["X-Cache"], "HIT")
+        no_client.assert_not_called()
+
+    def test_workflow_metadata_never_serves_another_workflows_descriptor(self):
+        # Two workflows on one repository URL, as when a release is shared:
+        # each keeps its own entry, whichever is fetched first.
+        url = "https://github.com/org/shared/tree/v1.0.0"
+        calls = []
+
+        class Stub(self._StubSlurmBase):
+            slurm_model_repos = {"wfA": url, "wfB": url}
+
+            def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
+                calls.append(name)
+                return {"description": f"descriptor of {name}",
+                        "requires-plate": name == "wfB"}
+
+        first = self._cached_metadata_call(Stub, name="wfB")
+        second = self._cached_metadata_call(Stub, name="wfA")
+        again_b = self._cached_metadata_call(Stub, name="wfB")
+        again_a = self._cached_metadata_call(Stub, name="wfA")
+        self.assertEqual(calls, ["wfB", "wfA"])
+        for resp, name in ((first, "wfB"), (second, "wfA"),
+                           (again_b, "wfB"), (again_a, "wfA")):
+            data = json.loads(resp.content)
+            self.assertEqual(data["name"], name)
+            self.assertEqual(data["description"], f"descriptor of {name}")
+            self.assertEqual(data["requires-plate"], name == "wfB")
 
     def test_workflow_metadata_fails_without_stale_copy(self):
         broken, _ = self._counting_stub(fail=True)
@@ -1307,3 +1381,172 @@ class AnalyzerViewsTests(TestCase):
         self.assertIsInstance(converted["p_int"], int)
         self.assertIsInstance(converted["p_float"], float)
         self.assertEqual(converted["other"], "val")
+
+
+class WorkflowConfigReadTests(TestCase):
+    """The views read the workflows from the ini file, not from a SlurmClient."""
+
+    INI = (
+        "[SLURM]\ninject_gpu_flag = true\n\n"
+        "[MODELS]\n"
+        "old_repo = https://github.com/org/old/tree/v1.0.0\n"
+        "old_job = job.sh\nold_job_mem = 4G\n"
+        "[WORKFLOWS]\n"
+        "wfa_repo = https://github.com/org/wfA/tree/v1.0.0\n"
+        "wfa_use_gpu = yes\n"
+        "wfb_repo = https://github.com/org/wfB/tree/v2.0.0\n"
+        "wfb_use_gpu = false\n"
+        "wfb_job = job.sh\nwfb_job_partition = gpu\n"
+    )
+
+    def setUp(self):
+        import os
+        import tempfile
+        from omero_biomero import analyzer_views as av
+
+        folder = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, folder, True)
+        self.path = os.path.join(folder, "slurm-config.ini")
+        self.write(self.INI)
+        env = patch.dict(os.environ, {"BIOMERO_SLURM_CONFIG_FILE": self.path})
+        env.start()
+        self.addCleanup(env.stop)
+        av.invalidate_workflow_config()
+        self.addCleanup(av.invalidate_workflow_config)
+
+    def write(self, text, mtime=None):
+        import os
+
+        with open(self.path, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        if mtime is not None:
+            os.utime(self.path, ns=(mtime, mtime))
+
+    def test_reads_what_from_config_reads(self):
+        from biomero import SlurmClient
+        from omero_biomero import analyzer_views as av
+
+        descriptor = {"container-image": {"image": "img"}}
+        with patch.object(SlurmClient, "generic_descriptor_from_github",
+                          return_value=descriptor):
+            client = SlurmClient.from_config(config_only=True)
+        config = av._workflow_config()
+        self.assertEqual(config.slurm_model_repos, client.slurm_model_repos)
+        self.assertEqual(list(config.slurm_model_repos),
+                         list(client.slurm_model_images))
+        self.assertEqual(config.slurm_model_use_gpu, client.slurm_model_use_gpu)
+        self.assertEqual(config.inject_gpu_flag, client.inject_gpu_flag)
+        self.assertEqual(av.workflow_compute_options(config, "wfa"),
+                         av.workflow_compute_options(client, "wfa"))
+
+    def test_parsed_once_until_the_file_changes(self):
+        from biomero import SlurmClient
+        from omero_biomero import analyzer_views as av
+
+        with patch.object(SlurmClient, "load_config",
+                          wraps=SlurmClient.load_config) as load:
+            first = av._workflow_config()
+            self.assertIs(av._workflow_config(), first)
+            self.assertEqual(load.call_count, 1)
+            # Same size, as when v1.1.1 becomes v1.1.2: only the time differs.
+            self.write(self.INI.replace("v2.0.0", "v2.0.1"),
+                       mtime=2_000_000_000_000_000_000)
+            changed = av._workflow_config()
+        self.assertEqual(load.call_count, 2)
+        self.assertEqual(changed.slurm_model_repos["wfb"],
+                         "https://github.com/org/wfB/tree/v2.0.1")
+
+    def test_admin_save_invalidates_without_waiting_for_the_file_time(self):
+        import os
+        from omero_biomero import analyzer_views as av
+
+        stat = os.stat(self.path)
+        av._workflow_config()
+        self.write(self.INI.replace("v2.0.0", "v2.0.1"),
+                   mtime=stat.st_mtime_ns)
+        av.invalidate_workflow_config()
+        self.assertEqual(av._workflow_config().slurm_model_repos["wfb"],
+                         "https://github.com/org/wfB/tree/v2.0.1")
+
+    def test_missing_file_gives_no_workflows(self):
+        import os
+        from omero_biomero import analyzer_views as av
+
+        os.remove(self.path)
+        av.invalidate_workflow_config()
+        self.assertEqual(av._workflow_config().slurm_model_repos, {})
+
+    def test_client_is_built_once_per_configuration(self):
+        from biomero import SlurmClient
+        from omero_biomero import analyzer_views as av
+
+        with patch.object(SlurmClient, "from_config",
+                          side_effect=lambda **kw: object()) as build:
+            first = av._config_client()
+            self.assertIs(av._config_client(), first)
+            self.assertEqual(build.call_count, 1)
+            av._workflow_config()  # reading the workflows builds no client
+            self.assertEqual(build.call_count, 1)
+            self.write(self.INI + "wfc_repo = https://github.com/org/wfC\n",
+                       mtime=2_000_000_000_000_000_000)
+            self.assertIsNot(av._config_client(), first)
+        self.assertEqual(build.call_count, 2)
+
+    def test_listing_workflows_builds_no_client(self):
+        from biomero import SlurmClient
+        from omero_biomero import analyzer_views as av
+
+        with patch.object(SlurmClient, "from_config") as build:
+            resp = _raw("list_workflows")(SimpleNamespace(method="GET"))
+        build.assert_not_called()
+        data = json.loads(resp.content)
+        self.assertEqual(data["workflows"], ["old", "wfa", "wfb"])
+        self.assertEqual(data["computeOptions"]["wfa"],
+                         {"gpuDefault": True, "gpuPerRun": True})
+        self.assertEqual(data["computeOptions"]["wfb"],
+                         {"gpuDefault": False, "gpuPerRun": True})
+
+    def test_a_slow_client_build_does_not_block_the_parsed_config(self):
+        import threading
+        from biomero import SlurmClient
+        from omero_biomero import analyzer_views as av
+
+        started, release = threading.Event(), threading.Event()
+
+        def slow(**kw):
+            started.set()
+            release.wait(5)
+            return object()
+
+        with patch.object(SlurmClient, "from_config", side_effect=slow):
+            builder = threading.Thread(target=av._config_client)
+            builder.start()
+            self.assertTrue(started.wait(5))
+            done = []
+            reader = threading.Thread(
+                target=lambda: done.append(av._workflow_config()))
+            reader.start()
+            reader.join(2)
+            finished = not reader.is_alive()
+            release.set()
+            builder.join(5)
+        self.assertTrue(finished, "the parsed config waited for the build")
+
+    def test_a_failed_client_build_is_tried_again(self):
+        from biomero import SlurmClient
+        from omero_biomero import analyzer_views as av
+
+        with patch.object(SlurmClient, "from_config",
+                          side_effect=[RuntimeError("GitHub"), object()]):
+            with self.assertRaises(RuntimeError):
+                av._config_client()
+            self.assertIsNotNone(av._config_client())
+
+    def test_inject_gpu_flag_follows_the_environment(self):
+        import os
+        from omero_biomero import analyzer_views as av
+
+        name = av.SlurmClient._CONFIG_ENV_VARS[("SLURM", "inject_gpu_flag")][0]
+        self.assertTrue(av._workflow_config().inject_gpu_flag)
+        with patch.dict(os.environ, {name: "false"}):
+            self.assertFalse(av._workflow_config().inject_gpu_flag)

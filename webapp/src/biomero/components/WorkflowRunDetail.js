@@ -105,7 +105,7 @@ export default function WorkflowRunDetail({ id, isAdmin, onReuse, onCancelAnswer
         {detail.cancel_requested_by_name && ` Requested by ${detail.cancel_requested_by_name}.`}
         {detail.cancel_reason && ` Reason: ${detail.cancel_reason}`}
       </Callout>}
-      {detail.status === "FAILED" && <FailureSummary hint={workflowFailureHint(detail.failed_phase, detail.logs.length > 0)} details={failedDetails}>
+      {detail.status === "FAILED" && <FailureSummary hint={workflowFailureHint(detail.failed_phase, detail.logs.length > 0, failedDetails)} details={failedDetails}>
         <Button intent="primary" icon="repeat" disabled={!!detail.rerun_error} onClick={() => onReuse(detail.workflow_id)}>Reuse settings</Button>
       </FailureSummary>}
       <section aria-label="Steps"><H6 className="m-0 mb-1">Steps</H6>

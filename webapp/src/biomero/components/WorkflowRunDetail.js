@@ -49,6 +49,11 @@ function StepsTable({ steps }) {
 }
 
 /** One run: phase stepper, steps with their Slurm jobs, results and, when it failed, what to do. */
+// biomero-scripts records this plain sentence in the error of a cancelled run whose Slurm job ended before the cancel.
+// The rest of that error (the cancel text, job lists, internals) is not for members: show only these exact sentences.
+const ENDED_JOB_NOTE = /Slurm job \d+ had already ended \([A-Z_]+\); its results were not imported\./g;
+export const endedJobNotes = error => (typeof error === "string" ? error.match(ENDED_JOB_NOTE) || [] : []);
+
 export default function WorkflowRunDetail({ id, onReuse, onCancelAnswered }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
@@ -102,6 +107,7 @@ export default function WorkflowRunDetail({ id, onReuse, onCancelAnswered }) {
           : "This run was cancelled."}
         {detail.cancel_requested_by_name && ` Requested by ${detail.cancel_requested_by_name}.`}
         {detail.cancel_reason && ` Reason: ${detail.cancel_reason}`}
+        {status === "CANCELLED" && endedJobNotes(detail.error).map(note => <div key={note} className="mt-1">{note}</div>)}
       </Callout>}
       {detail.status === "FAILED" && <FailureSummary hint={workflowFailureHint(detail.failed_phase, detail.logs.length > 0)} details={failedDetails}>
         <Button intent="primary" icon="repeat" disabled={!!detail.rerun_error} onClick={() => onReuse(detail.workflow_id)}>Reuse settings</Button>

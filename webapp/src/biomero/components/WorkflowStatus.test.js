@@ -361,6 +361,11 @@ describe("aborting a run", () => {
       expect(screen.queryByText(/Cancelled by Alice Owner\./)).not.toBeInTheDocument();
     });
 
+    test("shows a repeated sentence once", async () => {
+      await open(`Cancelled by Alice Owner: ${ENDED} ${ENDED}`);
+      expect(screen.getAllByText(ENDED)).toHaveLength(1);
+    });
+
     test("shows nothing extra when the error is only the cancel itself or a trace", async () => {
       await open("Cancelled by Alice Owner: wrong diameter. Traceback (most recent call last): boom");
       expect(screen.getByText(/This run was cancelled\./)).toBeInTheDocument();

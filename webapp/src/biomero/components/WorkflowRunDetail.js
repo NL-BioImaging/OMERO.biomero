@@ -48,12 +48,13 @@ function StepsTable({ steps }) {
   </HTMLTable></div>;
 }
 
-/** One run: phase stepper, steps with their Slurm jobs, results and, when it failed, what to do. */
 // biomero-scripts records this plain sentence in the error of a cancelled run whose Slurm job ended before the cancel.
 // The rest of that error (the cancel text, job lists, internals) is not for members: show only these exact sentences.
 const ENDED_JOB_NOTE = /Slurm job \d+ had already ended \([A-Z_]+\); its results were not imported\./g;
-export const endedJobNotes = error => (typeof error === "string" ? error.match(ENDED_JOB_NOTE) || [] : []);
+// A presentation filter, not a trust boundary: the member-typed cancel reason is part of the same error text.
+const endedJobNotes = error => [...new Set(typeof error === "string" ? error.match(ENDED_JOB_NOTE) || [] : [])];
 
+/** One run: phase stepper, steps with their Slurm jobs, results and, when it failed, what to do. */
 export default function WorkflowRunDetail({ id, onReuse, onCancelAnswered }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");

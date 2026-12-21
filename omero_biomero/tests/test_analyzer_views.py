@@ -884,6 +884,87 @@ class AnalyzerViewsTests(TestCase):
         self.assertTrue(data["capabilities"]["roi_postprocessing"]["available"])
         svc.getParams.assert_called_once_with(42)
 
+    # --- get_slurm_status: the contract the Run cards rely on ---
+    @staticmethod
+    def _status_service(params=None, error=None, scripts=True):
+        class Script:
+            def __init__(self, script_id, name):
+                self.id = script_id
+                self.name = name
+
+            def getName(self):
+                return self.name
+
+        svc = MagicMock()
+        svc.getScripts.return_value = (
+            [Script(42, "SLURM_Run_Workflow.py")] if scripts else [])
+        if error is not None:
+            svc.getParams.side_effect = error
+        else:
+            svc.getParams.return_value = params
+        conn = MagicMock()
+        conn.getScriptService.return_value = svc
+        return conn
+
+    @staticmethod
+    def _version_param(versions):
+        return SimpleNamespace(values=SimpleNamespace(
+            _val=[SimpleNamespace(_val=v) for v in versions]))
+
+    def _slurm_status(self, conn):
+        response = _raw("get_slurm_status")(
+            SimpleNamespace(method="GET"), conn=conn)
+        self.assertEqual(response.status_code, 200)
+        return json.loads(response.content)
+
+    def test_slurm_status_online_reports_versions_per_workflow(self):
+        conn = self._status_service(SimpleNamespace(inputs={
+            "cellpose_Version": self._version_param(["v1.2", "v1.1"]),
+            "Other": self._version_param(["x"]),
+        }))
+        data = self._slurm_status(conn)
+        self.assertEqual(data["status"], "online")
+        self.assertEqual(data["workflow_versions"], {"cellpose": {
+            "available_versions": ["v1.2", "v1.1"], "latest_version": "v1.2"}})
+
+    def test_slurm_status_workflow_without_versions_is_left_out(self):
+        # The card shows "Not Available" for a workflow that is not listed
+        conn = self._status_service(SimpleNamespace(inputs={
+            "stardist_Version": self._version_param([]),
+            "cellpose_Version": self._version_param(["v1"]),
+        }))
+        data = self._slurm_status(conn)
+        self.assertEqual(data["status"], "online")
+        self.assertEqual(list(data["workflow_versions"]), ["cellpose"])
+
+    def test_slurm_status_unreachable_cluster_is_offline(self):
+        for message in ("Connection refused", "Connection timed out"):
+            with self.subTest(message=message):
+                data = self._slurm_status(
+                    self._status_service(error=RuntimeError(message)))
+                self.assertEqual(data["status"], "offline")
+                self.assertEqual(data["workflow_versions"], {})
+
+    def test_slurm_status_script_without_params_is_unknown(self):
+        # Also the answer when no processor is available
+        data = self._slurm_status(self._status_service(
+            error=RuntimeError("Can't find params for script")))
+        self.assertEqual(data["status"], "unknown")
+        self.assertEqual(data["workflow_versions"], {})
+
+    def test_slurm_status_missing_script_is_offline(self):
+        data = self._slurm_status(self._status_service(scripts=False))
+        self.assertEqual(data["status"], "offline")
+        self.assertEqual(data["workflow_versions"], {})
+
+    def test_slurm_status_works_for_a_non_admin_connection(self):
+        conn = self._status_service(SimpleNamespace(inputs={
+            "cellpose_Version": self._version_param(["v1"])}))
+        conn.isAdmin.return_value = False
+        data = self._slurm_status(conn)
+        self.assertEqual(data["status"], "online")
+        self.assertIn("cellpose", data["workflow_versions"])
+
     # --- list_workflows ---
     def test_list_workflows_success(self):
         class StubSlurm(self._StubSlurmBase):

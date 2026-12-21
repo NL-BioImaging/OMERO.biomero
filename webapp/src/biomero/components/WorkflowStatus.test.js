@@ -366,6 +366,20 @@ describe("aborting a run", () => {
       expect(screen.getAllByText(ENDED)).toHaveLength(1);
     });
 
+    test("shows the import-stopped sentence of a run aborted while its results were imported", async () => {
+      const STOPPED = "The import of the results was stopped; results already imported or queued for import stay in OMERO.";
+      await open(`Cancelled by Alice Owner: wrong diameter. ${STOPPED} Traceback (most recent call last): boom`);
+      expect(screen.getByText(STOPPED)).toBeInTheDocument();
+      expect(screen.queryByText(/Traceback|boom/)).not.toBeInTheDocument();
+    });
+
+    test("shows a repeated import-stopped sentence once, and ignores an altered one", async () => {
+      const STOPPED = "The import of the results was stopped; results already imported or queued for import stay in OMERO.";
+      await open(`${STOPPED} ${STOPPED} The import of the results was stopped; see /home/user/x.log`);
+      expect(screen.getAllByText(STOPPED)).toHaveLength(1);
+      expect(screen.queryByText(/x\.log/)).not.toBeInTheDocument();
+    });
+
     test("shows nothing extra when the error is only the cancel itself or a trace", async () => {
       await open("Cancelled by Alice Owner: wrong diameter. Traceback (most recent call last): boom");
       expect(screen.getByText(/This run was cancelled\./)).toBeInTheDocument();

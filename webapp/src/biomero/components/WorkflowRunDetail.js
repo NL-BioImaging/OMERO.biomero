@@ -49,11 +49,15 @@ function StepsTable({ steps }) {
   </HTMLTable></div>;
 }
 
-// biomero-scripts records this plain sentence in the error of a cancelled run whose Slurm job ended before the cancel.
-// The rest of that error (the cancel text, job lists, internals) is not for members: show only these exact sentences.
-const ENDED_JOB_NOTE = /Slurm job \d+ had already ended \([A-Z_]+\); its results were not imported\./g;
+// biomero-scripts records these plain sentences in the error of a cancelled run: a Slurm job that ended before the
+// cancel, and an abort during the import of the results. The rest of that error (the cancel text, job lists,
+// internals) is not for members: show only these exact sentences.
+const OUTCOME_NOTES = [
+  /Slurm job \d+ had already ended \([A-Z_]+\); its results were not imported\./g,
+  /The import of the results was stopped; results already imported or queued for import stay in OMERO\./g,
+];
 // A presentation filter, not a trust boundary: the member-typed cancel reason is part of the same error text.
-const endedJobNotes = error => [...new Set(typeof error === "string" ? error.match(ENDED_JOB_NOTE) || [] : [])];
+const outcomeNotes = error => [...new Set(typeof error === "string" ? OUTCOME_NOTES.flatMap(re => error.match(re) || []) : [])];
 
 /** One run: phase stepper, steps with their Slurm jobs, results and, when it failed, what to do. */
 export default function WorkflowRunDetail({ id, isAdmin, onReuse, onCancelAnswered }) {
@@ -110,7 +114,7 @@ export default function WorkflowRunDetail({ id, isAdmin, onReuse, onCancelAnswer
           : "This run was cancelled."}
         {detail.cancel_requested_by_name && ` Requested by ${detail.cancel_requested_by_name}.`}
         {detail.cancel_reason && ` Reason: ${detail.cancel_reason}`}
-        {status === "CANCELLED" && endedJobNotes(detail.error).map(note => <div key={note} className="mt-1">{note}</div>)}
+        {status === "CANCELLED" && outcomeNotes(detail.error).map(note => <div key={note} className="mt-1">{note}</div>)}
       </Callout>}
       {detail.status === "FAILED" && <FailureSummary hint={workflowFailureHint(detail.failed_phase, detail.logs.length > 0, failedDetails)} details={failedDetails}>
         <Button intent="primary" icon="repeat" disabled={!!detail.rerun_error} onClick={() => onReuse(detail.workflow_id)}>Reuse settings</Button>

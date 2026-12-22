@@ -21,10 +21,14 @@ import omero.model
 from biomero.detached import detached_mode_enabled
 from . import cluster_status
 from .config_validation import UI_ALLOW_DANGEROUS_JOBS, UI_MAX_BATCH_JOBS
-from .utils import parse_bool_env
+from .utils import internal_error_response, parse_bool_env
 
 logger = logging.getLogger(__name__)
 
+
+START_FAILED_MESSAGE = (
+    "The workflow could not be started. Contact your administrator if this repeats."
+)
 
 # Built-in batch limits, matching the web form when [UI] does not set them.
 DEFAULT_MAX_BATCH_JOBS = 100
@@ -568,28 +572,17 @@ def run_workflow_script(request, conn=None, **kwargs):
                 }
             )
 
-        except Exception as e:
-            logger.error(
-                f"Error executing script {script_name} for {workflow_name}: {str(e)}"
-            )
-            return JsonResponse(
-                {
-                    "error": f"Failed to execute script {script_name} for {workflow_name}: {str(e)} -- inputs: {inputs}"
-                },
-                status=500,
-            )
+        except Exception:
+            return internal_error_response(
+                logger, f"Starting script {script_name} for {workflow_name}",
+                START_FAILED_MESSAGE, conn)
 
     except json.JSONDecodeError:
         logger.error("Invalid JSON data")
         return JsonResponse({"error": "Invalid JSON data"}, status=400)
-    except Exception as e:
-        logger.error(f"Error processing request: {str(e)}")
-        return JsonResponse(
-            {
-                "error": f"Failed to execute workflow for {workflow_name} {inputs}: {str(e)}"
-            },
-            status=500,
-        )
+    except Exception:
+        return internal_error_response(
+            logger, "Starting a workflow", START_FAILED_MESSAGE, conn)
 
 
 @login_required()
@@ -612,9 +605,11 @@ def list_workflows(request, conn=None, **kwargs):
             "workflows": workflows,
             "computeOptions": compute_options,
         })
-    except Exception as e:
-        logger.error(f"Error listing workflows: {str(e)}")
-        return JsonResponse({"error": str(e)}, status=500)
+    except Exception:
+        return internal_error_response(
+            logger, "Listing workflows",
+            "The workflows could not be listed. Contact your administrator if this repeats.",
+            conn)
 
 
 # The workflow settings the descriptor and list views need, read from the
@@ -1304,9 +1299,11 @@ def get_attachments(request, conn=None, **kwargs):
 
         return JsonResponse({"attachments": attachments})
 
-    except Exception as e:
-        logger.exception("get_attachments failed")
-        return JsonResponse({"error": str(e)}, status=500)
+    except Exception:
+        return internal_error_response(
+            logger, "Listing attachments",
+            "The attachments could not be loaded. Contact your administrator if this repeats.",
+            conn)
 
 
 @login_required()
@@ -1381,6 +1378,8 @@ def get_object_annotations(request, conn=None, **kwargs):
 
         return JsonResponse({"annotations": annotations})
 
-    except Exception as e:
-        logger.exception("get_object_annotations failed")
-        return JsonResponse({"error": str(e)}, status=500)
+    except Exception:
+        return internal_error_response(
+            logger, "Listing object annotations",
+            "The annotations could not be loaded. Contact your administrator if this repeats.",
+            conn)

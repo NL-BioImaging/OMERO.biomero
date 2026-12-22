@@ -49,6 +49,10 @@ const MAX_INPUT_IDS_SHOWN = 20;
 const WORKFLOW_METADATA_CONCURRENCY = 3;
 
 
+// What the toast says when the server gave no sentence of its own.
+const startFailedMessage = (err) =>
+  err.response ? "The workflow could not be started." : err.message;
+
 export const WorkflowSubmitToast = ({
   workflowName,
   startedAt,
@@ -386,9 +390,10 @@ export const AppProvider = ({ children }) => {
       toaster.show({
         intent: "danger",
         icon: "error",
-        message: `${workflowName}: ${err.message}: ${
-          err.response?.data?.error
-        } (Params: ${JSON.stringify(params, null, 2)})`,
+        // The server's sentence only: no parameters, no client error text.
+        message: `${workflowName}: ${
+          err.response?.data?.error || startFailedMessage(err)
+        }`,
         timeout: 0,
       });
       setError(err.message);

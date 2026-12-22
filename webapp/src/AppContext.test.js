@@ -126,3 +126,33 @@ test("a failed script details request resolves to error without touching the pag
   expect(result).toBe("error");
   expect(seen.ctx.apiError).toBeNull();
 });
+
+describe("a failed workflow start", () => {
+  const start = async (error) => {
+    runWorkflow.mockRejectedValue(error);
+    mockToastShow.mockClear();
+    const spy = jest.spyOn(console, "error").mockImplementation(() => {});
+    const seen = renderProvider();
+    await act(async () => {
+      await seen.ctx.runWorkflowData("cellpose", { IDs: [1, 2], diameter: 12 });
+    });
+    spy.mockRestore();
+    return mockToastShow.mock.calls[0][0].message;
+  };
+
+  test("the toast holds the server's sentence only, not the parameters or the client text", async () => {
+    const message = await start(Object.assign(new Error("Request failed with status code 500"), {
+      response: { data: { error: "The workflow could not be started. Contact your administrator if this repeats." } },
+    }));
+    expect(message).toBe(
+      "cellpose: The workflow could not be started. Contact your administrator if this repeats.");
+    expect(message).not.toMatch(/Params|diameter|status code/);
+  });
+
+  test("an error without a server sentence gets a fixed one", async () => {
+    const message = await start(Object.assign(new Error("Request failed with status code 502"), {
+      response: { data: "<html>proxy error</html>" },
+    }));
+    expect(message).toBe("cellpose: The workflow could not be started.");
+  });
+});

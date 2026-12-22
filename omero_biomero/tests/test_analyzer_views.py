@@ -1585,3 +1585,83 @@ class ScriptDetailsTests(TestCase):
         resp = av.get_workflows(request, conn=self.conn)
         self.assertEqual(resp.status_code, 405)
         self.svc.getParams.assert_not_called()
+
+
+class FixedErrorTextTests(TestCase):
+    """The released endpoints answer an unexpected failure with a fixed
+    sentence and the same status, and log the exception (OMERO.biomero#142)."""
+
+    def setUp(self):
+        from omero_biomero import analyzer_views as av
+
+        av.invalidate_workflow_config()
+        self.addCleanup(av.invalidate_workflow_config)
+
+    def _assert_fixed(self, resp, status=500):
+        self.assertEqual(resp.status_code, status)
+        body = resp.content.decode()
+        self.assertNotIn(MARKER, body)
+        self.assertIn("Contact your administrator", json.loads(body)["error"])
+
+    def test_list_workflows(self):
+        with patch("omero_biomero.analyzer_views._workflow_config",
+                   side_effect=RuntimeError(MARKER)), \
+                self.assertLogs("omero_biomero.analyzer_views", "ERROR") as logs:
+            resp = _raw("list_workflows")(SimpleNamespace(method="GET"))
+        self._assert_fixed(resp)
+        self.assertIn(MARKER, "\n".join(logs.output))
+
+    def test_get_attachments(self):
+        conn = MagicMock()
+        conn.listFileAnnotations.side_effect = RuntimeError(MARKER)
+        request = SimpleNamespace(
+            method="GET", GET=MagicMock(getlist=lambda k: [], get=lambda k, d=None: None))
+        with self.assertLogs("omero_biomero.analyzer_views", "ERROR") as logs:
+            resp = _raw("get_attachments")(request, conn=conn)
+        self._assert_fixed(resp)
+        self.assertIn(MARKER, "\n".join(logs.output))
+
+    def test_get_object_annotations(self):
+        conn = MagicMock()
+        conn.getObject.side_effect = RuntimeError(MARKER)
+        request = SimpleNamespace(
+            method="GET", GET={"object_type": "Image", "object_id": "5"})
+        with self.assertLogs("omero_biomero.analyzer_views", "ERROR"):
+            resp = _raw("get_object_annotations")(request, conn=conn)
+        self._assert_fixed(resp)
+
+    def _run(self, conn, body):
+        request = SimpleNamespace(
+            method="POST", body=json.dumps(body).encode())
+        with self.assertLogs("omero_biomero.analyzer_views", "ERROR") as logs:
+            resp = _raw("run_workflow_script")(request, conn=conn)
+        return resp, "\n".join(logs.output)
+
+    def test_run_workflow_script_failure_while_starting(self):
+        class Script:
+            id = 7
+
+            def getName(self):
+                return "SLURM_Run_Workflow.py"
+
+        svc = MagicMock()
+        svc.getScripts.return_value = [Script()]
+        svc.runScript.side_effect = RuntimeError(MARKER)
+        conn = MagicMock()
+        conn.getScriptService.return_value = svc
+        with patch("omero_biomero.analyzer_views.prepare_workflow_parameters",
+                   lambda *a, **k: {"IDs": [1]}):
+            resp, logged = self._run(
+                conn, {"workflow_name": "wfA", "params": {"IDs": [1]}})
+        self._assert_fixed(resp)
+        self.assertNotIn("inputs", resp.content.decode())
+        self.assertIn(MARKER, logged)
+
+    def test_run_workflow_script_early_failure_answers_json(self):
+        """An early failure used to break the handler itself (`inputs`)."""
+        conn = MagicMock()
+        conn.getScriptService.side_effect = RuntimeError(MARKER)
+        resp, _ = self._run(
+            conn, {"workflow_name": "wfA", "params": {"IDs": [1]}})
+        self._assert_fixed(resp)
+        self.assertEqual(resp["Content-Type"], "application/json")

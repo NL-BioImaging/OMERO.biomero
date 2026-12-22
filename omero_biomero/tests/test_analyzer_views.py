@@ -1631,3 +1631,224 @@ class WorkflowConfigReadTests(TestCase):
         self.assertTrue(av._workflow_config().inject_gpu_flag)
         with patch.dict(os.environ, {name: "false"}):
             self.assertFalse(av._workflow_config().inject_gpu_flag)
+
+
+MARKER = "SECRET-MARKER-/srv/omero/host:5432"
+
+
+class _ScriptFile:
+    def __init__(self, name, file_hash="h1"):
+        self.name = name
+        self._hash = file_hash
+
+    def getHash(self):
+        return self._hash
+
+
+def _params(name="Script_One", version="1.0"):
+    return SimpleNamespace(
+        name=name, description="Desc", authors=["Alice"], version=version)
+
+
+class ScriptDetailsTests(TestCase):
+    """get_workflows (OMERO.biomero#140): one attempt, no processor, cache."""
+
+    def setUp(self):
+        from omero_biomero import analyzer_views as av
+
+        cache = av._descriptor_cache()
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.files = {10: _ScriptFile("Script_One"), 11: _ScriptFile("Script_Two")}
+        self.svc = MagicMock()
+        self.conn = MagicMock()
+        self.conn.getScriptService.return_value = self.svc
+        self.conn.getObject.side_effect = lambda _t, sid: self.files.get(sid)
+
+    def _get(self, ids="10", method="GET"):
+        request = SimpleNamespace(method=method, GET={"script_ids": ids})
+        return _raw("get_workflows")(request, conn=self.conn)
+
+    def test_no_processor_is_one_attempt_for_all_scripts(self):
+        import omero
+
+        self.svc.getParams.side_effect = omero.NoProcessorAvailable()
+        resp = self._get("10,11")
+        self.assertEqual(resp.status_code, 200)
+        data = json.loads(resp.content)
+        self.assertIs(data["processor_available"], False)
+        self.assertEqual(
+            [s["name"] for s in data["script_menu"]], ["Script One", "Script Two"])
+        self.assertEqual(self.svc.getParams.call_count, 1)
+
+    def test_other_failure_is_one_attempt_without_exception_text(self):
+        self.svc.getParams.side_effect = RuntimeError(MARKER)
+        resp = self._get("10")
+        data = json.loads(resp.content)
+        self.assertEqual(self.svc.getParams.call_count, 1)
+        self.assertIs(data["processor_available"], True)
+        self.assertEqual(data["script_menu"][0]["name"], "Script One")
+        self.assertNotIn(MARKER, resp.content.decode())
+
+    def test_script_error_logs_hold_no_exception_text(self):
+        self.conn.getObject.side_effect = RuntimeError(MARKER)
+        resp = self._get("10")
+        data = json.loads(resp.content)
+        self.assertEqual(len(data["error_logs"]), 1)
+        self.assertNotIn(MARKER, resp.content.decode())
+
+    def test_details_are_cached_per_id_and_hash(self):
+        self.svc.getParams.return_value = _params()
+        first = json.loads(self._get("10").content)
+        second = json.loads(self._get("10").content)
+        self.assertEqual(self.svc.getParams.call_count, 1)
+        self.assertEqual(first["script_menu"], second["script_menu"])
+        self.assertEqual(first["script_menu"][0]["version"], "1.0")
+
+    def test_changed_hash_reads_again(self):
+        self.svc.getParams.return_value = _params()
+        self._get("10")
+        self.files[10] = _ScriptFile("Script_One", "h2")
+        self.svc.getParams.return_value = _params(version="2.0")
+        data = json.loads(self._get("10").content)
+        self.assertEqual(self.svc.getParams.call_count, 2)
+        self.assertEqual(data["script_menu"][0]["version"], "2.0")
+
+    def test_failed_read_is_not_cached(self):
+        self.svc.getParams.side_effect = RuntimeError("x")
+        self._get("10")
+        self.svc.getParams.side_effect = None
+        self.svc.getParams.return_value = _params()
+        data = json.loads(self._get("10").content)
+        self.assertEqual(data["script_menu"][0]["version"], "1.0")
+
+    def test_no_processor_is_not_cached(self):
+        import omero
+
+        self.svc.getParams.side_effect = omero.NoProcessorAvailable()
+        self._get("10")
+        self.svc.getParams.side_effect = None
+        self.svc.getParams.return_value = _params()
+        data = json.loads(self._get("10").content)
+        self.assertIs(data["processor_available"], True)
+        self.assertEqual(data["script_menu"][0]["version"], "1.0")
+
+    def test_too_many_ids_is_refused(self):
+        from omero_biomero.analyzer_views import MAX_SCRIPT_IDS_PER_REQUEST
+
+        ids = ",".join(str(i) for i in range(MAX_SCRIPT_IDS_PER_REQUEST + 1))
+        resp = self._get(ids)
+        self.assertEqual(resp.status_code, 400)
+        self.svc.getParams.assert_not_called()
+
+    def test_only_get_is_allowed(self):
+        from django.test import RequestFactory
+        from omero_biomero import analyzer_views as av
+
+        request = RequestFactory().post("/api/analyzer/scripts/", {})
+        resp = av.get_workflows(request, conn=self.conn)
+        self.assertEqual(resp.status_code, 405)
+        self.svc.getParams.assert_not_called()
+
+
+class FixedErrorTextTests(TestCase):
+    """The released endpoints answer an unexpected failure with a fixed
+    sentence and the same status, and log the exception (OMERO.biomero#142)."""
+
+    def setUp(self):
+        from omero_biomero import analyzer_views as av
+
+        av.invalidate_workflow_config()
+        self.addCleanup(av.invalidate_workflow_config)
+
+    def _assert_fixed(self, resp, status=500):
+        self.assertEqual(resp.status_code, status)
+        body = resp.content.decode()
+        self.assertNotIn(MARKER, body)
+        self.assertIn("Contact your administrator", json.loads(body)["error"])
+
+    def test_list_workflows(self):
+        with patch("omero_biomero.analyzer_views._workflow_config",
+                   side_effect=RuntimeError(MARKER)), \
+                self.assertLogs("omero_biomero.analyzer_views", "ERROR") as logs:
+            resp = _raw("list_workflows")(SimpleNamespace(method="GET"))
+        self._assert_fixed(resp)
+        self.assertIn(MARKER, "\n".join(logs.output))
+
+    def test_get_attachments(self):
+        conn = MagicMock()
+        conn.listFileAnnotations.side_effect = RuntimeError(MARKER)
+        request = SimpleNamespace(
+            method="GET", GET=MagicMock(getlist=lambda k: [], get=lambda k, d=None: None))
+        with self.assertLogs("omero_biomero.analyzer_views", "ERROR") as logs:
+            resp = _raw("get_attachments")(request, conn=conn)
+        self._assert_fixed(resp)
+        self.assertIn(MARKER, "\n".join(logs.output))
+
+    def test_get_object_annotations(self):
+        conn = MagicMock()
+        conn.getObject.side_effect = RuntimeError(MARKER)
+        request = SimpleNamespace(
+            method="GET", GET={"object_type": "Image", "object_id": "5"})
+        with self.assertLogs("omero_biomero.analyzer_views", "ERROR"):
+            resp = _raw("get_object_annotations")(request, conn=conn)
+        self._assert_fixed(resp)
+
+    def _run(self, conn, body):
+        request = SimpleNamespace(
+            method="POST", body=json.dumps(body).encode())
+        with self.assertLogs("omero_biomero.analyzer_views", "ERROR") as logs:
+            resp = _raw("run_workflow_script")(request, conn=conn)
+        return resp, "\n".join(logs.output)
+
+    def test_run_workflow_script_failure_while_starting(self):
+        class Script:
+            id = 7
+
+            def getName(self):
+                return "SLURM_Run_Workflow.py"
+
+        svc = MagicMock()
+        svc.getScripts.return_value = [Script()]
+        svc.runScript.side_effect = RuntimeError(MARKER)
+        conn = MagicMock()
+        conn.getScriptService.return_value = svc
+        with patch("omero_biomero.analyzer_views.prepare_workflow_parameters",
+                   lambda *a, **k: {"IDs": [1]}):
+            resp, logged = self._run(
+                conn, {"workflow_name": "wfA", "params": {"IDs": [1]}})
+        self._assert_fixed(resp)
+        self.assertNotIn("inputs", resp.content.decode())
+        self.assertIn(MARKER, logged)
+
+    def test_run_workflow_script_early_failure_answers_json(self):
+        """An early failure used to break the handler itself (`inputs`)."""
+        conn = MagicMock()
+        conn.getScriptService.side_effect = RuntimeError(MARKER)
+        resp, _ = self._run(
+            conn, {"workflow_name": "wfA", "params": {"IDs": [1]}})
+        self._assert_fixed(resp)
+        self.assertEqual(resp["Content-Type"], "application/json")
+
+    def test_get_workflow_metadata(self):
+        from omero_biomero import analyzer_views as av
+
+        class Stub:
+            slurm_model_repos = {"wfA": "https://github.com/org/wfA/tree/v1.0.0"}
+            slurm_model_use_gpu = {}
+            inject_gpu_flag = False
+
+            def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
+                raise RuntimeError(MARKER)
+
+        av._descriptor_cache().clear()
+        self.addCleanup(av._descriptor_cache().clear)
+        stub = Stub()
+        request = SimpleNamespace(
+            method="GET", GET={}, headers={})
+        with patch.object(av, "_workflow_config", return_value=stub), \
+                patch.object(av, "_config_client", return_value=stub), \
+                self.assertLogs("omero_biomero.analyzer_views", "ERROR"):
+            resp = _raw("get_workflow_metadata")(request, conn=_member_conn(), name="wfA")
+        # A failed descriptor fetch stays a 502 (#132); the text is the fixed sentence (#142).
+        self._assert_fixed(resp, status=502)

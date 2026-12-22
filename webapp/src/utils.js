@@ -159,3 +159,30 @@ export const mapWithLimit = async (items, limit, task) => {
   );
   return results;
 };
+
+/**
+ * A limiter: `run(task)` starts `task` when fewer than `limit` tasks of this
+ * limiter are running, else queues it in order. `run` resolves with the
+ * task's result (or rejects with its error).
+ */
+export const createLimiter = (limit) => {
+  let running = 0;
+  const queue = [];
+  const next = () => {
+    if (running >= limit || queue.length === 0) return;
+    const { task, resolve, reject } = queue.shift();
+    running += 1;
+    Promise.resolve()
+      .then(task)
+      .then(resolve, reject)
+      .finally(() => {
+        running -= 1;
+        next();
+      });
+  };
+  return (task) =>
+    new Promise((resolve, reject) => {
+      queue.push({ task, resolve, reject });
+      next();
+    });
+};

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
+from django.http import JsonResponse
 from sqlalchemy import and_, or_
 
 from .settings import (
@@ -20,6 +21,21 @@ if TYPE_CHECKING:
     from omero.gateway import BlitzGateway
 
 logger = logging.getLogger(__name__)
+
+
+def internal_error_response(log, action, message, conn=None, status=500):
+    """Answer an unexpected failure with a fixed sentence.
+
+    Call inside the ``except`` block: the exception and its trace go to the
+    web log (with the action and the user ID), never into the response, for
+    members and administrators alike.
+    """
+    try:
+        user_id = conn.getUserId() if conn is not None else None
+    except Exception:
+        user_id = None
+    log.exception("%s failed (user %s)", action, user_id)
+    return JsonResponse({"error": message}, status=status)
 
 
 def parse_bool_env(env_var, default=True):

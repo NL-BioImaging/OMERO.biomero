@@ -2,35 +2,59 @@ import React, { useEffect, useState } from "react";
 import { useAppContext } from "../../AppContext";
 import { Card, Elevation, H6, Button } from "@blueprintjs/core";
 import { launchScript } from "../scriptActions";
+import { createLimiter } from "../../utils";
 
-const ScriptCard = ({ script }) => {
-  const { 
-    openScriptWindow, 
-    fetchScriptDetails, 
-    state, 
-    apiLoading, 
-    apiError,
+// At most two script detail requests at a time, for the whole page: each one
+// runs a script on the server's script processor.
+const detailLimiter = createLimiter(2);
+
+const needsDetails = (script) =>
+  !script.description ||
+  script.description === "No description available" ||
+  !script.authors ||
+  script.authors === "Unknown" ||
+  !script.version ||
+  script.version === "Unknown";
+
+// `active`: the card is on the selected tab and in the open section; only
+// those cards ask for their details.
+const ScriptCard = ({ script, active = true }) => {
+  const {
+    openScriptWindow,
+    fetchScriptDetails,
+    scriptProcessor,
     markSlurmInitExecuted,
     markSlurmCheckExecuted,
     needsSlurmInit,
     needsSlurmCheck
   } = useAppContext();
-  const [hasTriggeredLoad, setHasTriggeredLoad] = useState(false);
+  // Loading and error belong to this card; one request failing elsewhere
+  // never shows here.
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const processorAvailable = scriptProcessor?.available !== false;
+  const attempt = scriptProcessor?.attempt || 0;
+  const wanted = active && processorAvailable && needsDetails(script);
 
   useEffect(() => {
-    // Check if this script needs detailed data
-    const needsLoading = !script.description || 
-                        script.description === "No description available" ||
-                        !script.authors || 
-                        script.authors === "Unknown" ||
-                        !script.version || 
-                        script.version === "Unknown";
-    
-    if (needsLoading && !hasTriggeredLoad) {
-      fetchScriptDetails(script.id, script.name);
-      setHasTriggeredLoad(true);
-    }
-  }, [script.id, fetchScriptDetails]); // Simplified dependencies - only trigger on script ID change
+    if (!wanted) return undefined;
+    let cancelled = false;
+    setFailed(false);
+    setLoading(true);
+    detailLimiter(() =>
+      cancelled ? "cancelled" : fetchScriptDetails(script.id, script.name)
+    ).then((result) => {
+      if (cancelled) return;
+      setLoading(false);
+      setFailed(result === "error");
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Details are requested once per card activation (and per Retry), not on
+    // every change of the script object the answer itself updates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted, script.id, attempt]);
 
   const handleCardClick = () => {
     launchScript(script, { openScriptWindow, markSlurmInitExecuted, markSlurmCheckExecuted });
@@ -67,11 +91,11 @@ const ScriptCard = ({ script }) => {
     >
       <ScriptDetailsContent
         script={script}
-        apiLoading={apiLoading}
+        apiLoading={loading && wanted}
         handleCardClick={handleCardClick}
         intent={getScriptIntent()}
       />
-      {apiError && <p className="error">{apiError}</p>}
+      {failed && <p className="error">Could not load the details of this script.</p>}
     </Card>
   );
 };

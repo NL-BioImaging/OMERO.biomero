@@ -2,9 +2,15 @@ from types import SimpleNamespace
 from unittest.mock import Mock, MagicMock, patch
 from uuid import uuid4
 import datetime
+import json
+import os
+import tempfile
 
 import pytest
-from django.test import RequestFactory
+from django.test import RequestFactory, SimpleTestCase
+from django.urls import resolve
+
+from biomero.constants import CANCEL_REASON_MAX_LENGTH, cancel_outcome
 
 from omero_biomero import workflow_history as history
 
@@ -20,7 +26,9 @@ def member_conn(user=1, group=2, admin=False):
 
 
 def fixture():
-    run = SimpleNamespace(id=uuid4(), user=1, group=2, tasks=[])
+    run = SimpleNamespace(id=uuid4(), user=1, group=2, tasks=[],
+                          cancel_requested=False, finished=False,
+                          cancel_reason=None, cancel_requested_by=None)
     params = {'workflows': ['segment'], 'segment_Version': 'v1',
               'segment_|_diameter': 12, 'other_|_diameter': 99,
               'Data_Type': 'Plate', 'IDs': [15], 'Batch_Size': 2}
@@ -433,3 +441,318 @@ def test_history_database_precedence(monkeypatch, explicit_env, config_url, expe
     with patch.object(history.SlurmClient, 'load_config', return_value=config), patch.object(history, 'WorkflowTracker') as factory:
         with history.history_tracker():
             assert factory.call_args.kwargs['env']['SQLALCHEMY_URL'] == expected
+
+
+OWNER_ID = 1
+OTHER_USER_ID = 7
+
+
+def requester(user_id=OWNER_ID, is_admin=False):
+    """A fake OMERO connection for one user; it can name the run's owner."""
+    conn = member_conn(user=user_id, group=2, admin=is_admin)
+    owner = SimpleNamespace(getId=lambda: OWNER_ID, getFullName=lambda: "Alice Owner")
+    conn.getObjects.side_effect = lambda kind, ids=None: [owner] if kind == "Experimenter" else []
+    return conn
+
+
+def cancel(workflow_id, conn, body=None):
+    """POST a cancel request and return its status and JSON body."""
+    request = RequestFactory().post(
+        f"/api/analyzer/history/{workflow_id}/cancel/",
+        data="" if body is None else body, content_type="application/json")
+    response = history.workflow_history_cancel(request, workflow_id=workflow_id, conn=conn)
+    return response.status_code, json.loads(response.content)
+
+
+class WorkflowCancelTests(SimpleTestCase):
+    """Cancel requests against a real event store that history_tracker() opens.
+
+    A TestCase, so that both the Django test runner (CI) and pytest run it.
+    """
+
+    def setUp(self):
+        from biomero import WorkflowTracker
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        url = "sqlite:///" + os.path.join(directory.name, "cancel.sqlite")
+        self.writer = WorkflowTracker(env={"PERSISTENCE_MODULE": "eventsourcing_sqlalchemy",
+                                           "SQLALCHEMY_URL": url})
+        self.addCleanup(self.writer.factory.datastore.engine.dispose)
+        self.addCleanup(self.writer.close)
+        history.WorkflowProgressView.__table__.create(self.writer.factory.datastore.engine)
+        for patcher in (patch.dict(os.environ, {"SQLALCHEMY_URL": url}),
+                        patch.object(history.SlurmClient, "get_config_paths",
+                                     return_value=[])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def stored_run(self, finished=False):
+        from biomero.eventsourcing import WorkflowRun
+        run = WorkflowRun("segment", "", OWNER_ID, 2)
+        if finished:
+            run.complete_workflow()
+        self.writer.save(run)
+        return run.id
+
+    def stored_events(self, workflow_id):
+        return [self.writer.mapper.to_domain_event(stored)
+                for stored in self.writer.recorder.select_events(workflow_id)]
+
+    def stored_run_state(self, workflow_id):
+        return self.writer.repository.get(workflow_id)
+
+    def test_cancel_only_by_owner_or_admin(self):
+        for user_id, is_admin, expected_status in [
+            (OWNER_ID, False, 202),
+            (OWNER_ID, True, 202),
+            (OTHER_USER_ID, True, 202),
+            (OTHER_USER_ID, False, 404),
+        ]:
+            with self.subTest(user_id=user_id, is_admin=is_admin):
+                workflow_id = self.stored_run()
+                status, body = cancel(workflow_id, requester(user_id, is_admin))
+                self.assertEqual(status, expected_status)
+                allowed = expected_status == 202
+                self.assertIs(self.stored_run_state(workflow_id).cancel_requested, allowed)
+                if allowed:
+                    self.assertEqual(body, {
+                        "workflow_id": str(workflow_id), "outcome": cancel_outcome.REQUESTED,
+                        "message": history.CANCEL_OUTCOME_MESSAGES[cancel_outcome.REQUESTED]})
+                    self.assertEqual(self.stored_run_state(workflow_id).cancel_requested_by, user_id)
+                else:
+                    # The same answer as for a run that does not exist.
+                    self.assertEqual(body, {"error": "Run not found."})
+
+    def test_cancel_records_the_reason_as_given(self):
+        workflow_id = self.stored_run()
+        cancel(workflow_id, requester(), json.dumps({"reason": " wrong diameter "}))
+        self.assertEqual(self.stored_run_state(workflow_id).cancel_reason, "wrong diameter")
+
+    def test_cancel_without_reason_records_an_empty_reason(self):
+        for body in (None, json.dumps({})):
+            with self.subTest(body=body):
+                workflow_id = self.stored_run()
+                cancel(workflow_id, requester(), body)
+                self.assertEqual(self.stored_run_state(workflow_id).cancel_reason, "")
+
+    def test_cancel_accepts_longest_allowed_reason(self):
+        workflow_id = self.stored_run()
+        reason = "x" * CANCEL_REASON_MAX_LENGTH
+        status, _ = cancel(workflow_id, requester(), json.dumps({"reason": reason}))
+        self.assertEqual(status, 202)
+        self.assertEqual(self.stored_run_state(workflow_id).cancel_reason, reason)
+
+    def test_cancel_twice_records_one_request(self):
+        from biomero.eventsourcing import WorkflowRun
+        workflow_id = self.stored_run()
+        first_status, _ = cancel(workflow_id, requester(), json.dumps({"reason": "first"}))
+        second_status, second = cancel(
+            workflow_id, requester(OTHER_USER_ID, is_admin=True), json.dumps({"reason": "second"}))
+        self.assertEqual((first_status, second_status), (202, 200))
+        self.assertEqual(second["outcome"], cancel_outcome.ALREADY_REQUESTED)
+        requests = [event for event in self.stored_events(workflow_id)
+                    if isinstance(event, WorkflowRun.CancelRequested)]
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(self.stored_run_state(workflow_id).cancel_reason, "first")
+
+    def test_cancel_of_finished_run_records_nothing(self):
+        workflow_id = self.stored_run(finished=True)
+        events_before = len(self.stored_events(workflow_id))
+        status, body = cancel(workflow_id, requester())
+        self.assertEqual(status, 409)
+        self.assertEqual(body["outcome"], cancel_outcome.FINISHED)
+        self.assertEqual(len(self.stored_events(workflow_id)), events_before)
+
+    def test_cancel_of_unknown_run_is_not_found(self):
+        status, body = cancel(uuid4(), requester(is_admin=True))
+        self.assertEqual(status, 404)
+        self.assertEqual(body, {"error": "Run not found."})
+
+    def test_cancel_of_a_task_id_is_not_found(self):
+        from biomero.eventsourcing import Task
+        workflow_id = self.stored_run()
+        task = Task(workflow_id, "segment", "v1", [], {})
+        self.writer.save(task)
+        status, _ = cancel(task.id, requester(is_admin=True))
+        self.assertEqual(status, 404)
+        self.assertIs(self.stored_run_state(workflow_id).cancel_requested, False)
+
+    def test_identity_comes_from_the_session_not_the_body(self):
+        workflow_id = self.stored_run()
+        status, _ = cancel(workflow_id, requester(OTHER_USER_ID),
+                           json.dumps({"reason": "x", "requester": OWNER_ID, "user": OWNER_ID}))
+        self.assertEqual(status, 404)
+        self.assertIs(self.stored_run_state(workflow_id).cancel_requested, False)
+
+    def test_not_allowed_is_the_same_404_as_not_found(self):
+        for outcome in (cancel_outcome.NOT_ALLOWED, cancel_outcome.NOT_FOUND):
+            with patch.object(history, "history_tracker") as factory:
+                factory.return_value.__enter__.return_value.request_workflow_cancel_for_user.return_value = outcome
+                status, body = cancel(uuid4(), requester())
+            self.assertEqual((status, body), (404, {"error": "Run not found."}))
+
+    def test_unknown_outcome_is_a_service_error(self):
+        with patch.object(history, "history_tracker") as factory:
+            factory.return_value.__enter__.return_value.request_workflow_cancel_for_user.return_value = "new"
+            status, _ = cancel(uuid4(), requester())
+        self.assertEqual(status, 503)
+
+    def detail(self, workflow_id, conn, light=False):
+        # Result and viewer links query OMERO; they are tested above.
+        with patch.object(history, "_outputs", return_value=([], False)), \
+                patch.object(history, "_viewer_links"):
+            response = history.workflow_history_detail(
+                RequestFactory().get("/history/", {"light": "1"} if light else {}),
+                workflow_id=workflow_id, conn=conn)
+        self.assertEqual(response.status_code, 200)
+        return json.loads(response.content)
+
+    def test_detail_reports_pending_cancel_and_who_asked(self):
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                workflow_id = self.stored_run()
+                if cancelled:
+                    cancel(workflow_id, requester(), json.dumps({"reason": "too slow"}))
+                detail = self.detail(workflow_id, requester())
+                self.assertIs(detail["cancel_requested"], cancelled)
+                self.assertEqual(detail["cancel_reason"], "too slow" if cancelled else None)
+                self.assertEqual(detail["cancel_requested_by"], OWNER_ID if cancelled else None)
+                self.assertEqual(detail["cancel_requested_by_name"], "Alice Owner" if cancelled else None)
+
+    def test_detail_offers_abort_exactly_when_the_cancel_would_be_recorded(self):
+        for user_id, is_admin, finished, cancelled in [
+            (OWNER_ID, False, False, False),
+            (OTHER_USER_ID, True, False, False),
+            (OTHER_USER_ID, False, False, False),
+            (OWNER_ID, False, True, False),
+            (OWNER_ID, False, False, True),
+        ]:
+            with self.subTest(user_id=user_id, is_admin=is_admin, finished=finished, cancelled=cancelled):
+                workflow_id = self.stored_run(finished=finished)
+                if cancelled:
+                    cancel(workflow_id, requester())
+                conn = requester(user_id, is_admin)
+                if user_id == OTHER_USER_ID and not is_admin:
+                    # A member cannot open someone else's run at all.
+                    response = history.workflow_history_detail(
+                        RequestFactory().get("/history/"), workflow_id=workflow_id, conn=conn)
+                    self.assertEqual(response.status_code, 404)
+                    continue
+                offered = self.detail(workflow_id, conn)["can_cancel"]
+                status, _ = cancel(workflow_id, conn)
+                self.assertEqual(offered, status == 202)
+
+    def test_light_detail_carries_what_the_abort_button_needs(self):
+        workflow_id = self.stored_run()
+        light = self.detail(workflow_id, requester(), light=True)
+        self.assertIs(light["can_cancel"], True)
+        self.assertIs(light["cancel_requested"], False)
+
+
+class WorkflowListCancelTests(SimpleTestCase):
+    """The list offers Abort by the same rule as the detail, from the status the view holds."""
+
+    def test_list_offers_abort_for_own_unfinished_runs_and_for_admins(self):
+        from sqlalchemy import create_engine
+        from biomero.database import WorkflowProgressView
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        table = WorkflowProgressView.__table__
+        table.create(engine)
+        rows = {}
+        with engine.begin() as db:
+            for user, status in [(OWNER_ID, "RUNNING"), (OWNER_ID, "CANCELLING"), (OWNER_ID, "CANCELLED"),
+                                 (OWNER_ID, "DONE"), (OWNER_ID, "FAILED"), (OTHER_USER_ID, "RUNNING")]:
+                workflow_id = uuid4()
+                rows[(user, status)] = str(workflow_id)
+                db.execute(table.insert().values(
+                    workflow_id=workflow_id, user=user, group=2, status=status,
+                    start_time=datetime.datetime(2026, 1, 1), main_task_name="segment"))
+        tracker = Mock()
+        tracker.factory.datastore.engine = engine
+        offered = {}
+        for is_admin in (False, True):
+            conn = member_conn(user=OWNER_ID, admin=is_admin)
+            with patch.object(history, "history_tracker") as factory:
+                factory.return_value.__enter__.return_value = tracker
+                request = RequestFactory().get("/history/", {"scope": "all"} if is_admin else {})
+                response = history.workflow_history_list(request, conn=conn)
+            offered[is_admin] = {run["workflow_id"]: run["can_cancel"]
+                                 for run in json.loads(response.content)["runs"]}
+        self.assertEqual({key for key, value in offered[False].items() if value},
+                         {rows[(OWNER_ID, "RUNNING")]})
+        self.assertEqual({key for key, value in offered[True].items() if value},
+                         {rows[(OWNER_ID, "RUNNING")], rows[(OTHER_USER_ID, "RUNNING")]})
+        self.assertNotIn(rows[(OTHER_USER_ID, "RUNNING")], offered[False])
+
+
+class CancelPhaseTests(SimpleTestCase):
+    """The stepper of a cancelling or cancelled run."""
+
+    def test_cancelling_run_is_in_the_phase_of_its_unfinished_step(self):
+        steps = [{"name": "_SLURM_Image_Transfer.py", "status": "DONE"},
+                 {"name": "SLURM_Run_Workflow.py", "status": "RUNNING"}]
+        summary = history._phase_summary("CANCELLING", steps)
+        self.assertEqual((summary["phase"], summary["failed_phase"]), ("RUNNING", None))
+
+    def test_cancelled_run_stopped_in_the_phase_of_its_failed_step(self):
+        steps = [{"name": "_SLURM_Image_Transfer.py", "status": "DONE"},
+                 {"name": "SLURM_Run_Workflow.py", "status": "FAILED"}]
+        summary = history._phase_summary("CANCELLED", steps)
+        self.assertEqual((summary["phase"], summary["failed_phase"]), (None, "RUNNING"))
+
+    def test_cancelled_run_without_a_failed_step_stopped_in_its_last_step(self):
+        steps = [{"name": "_SLURM_Image_Transfer.py", "status": "DONE"},
+                 {"name": "SLURM_Run_Workflow.py", "status": "CANCELLED"}]
+        self.assertEqual(history._phase_summary("CANCELLED", steps)["failed_phase"], "RUNNING")
+
+    def test_cancelled_run_stopped_in_its_cancelled_step_even_when_a_later_step_exists(self):
+        steps = [{"name": "_SLURM_Image_Transfer.py", "status": "DONE"},
+                 {"name": "SLURM_Run_Workflow.py", "status": "CANCELLED"},
+                 {"name": "SLURM_Get_Results.py", "status": "RUNNING"}]
+        self.assertEqual(history._phase_summary("CANCELLED", steps)["failed_phase"], "RUNNING")
+
+    def test_cancelled_run_without_steps_has_no_phase(self):
+        summary = history._phase_summary("CANCELLED", [])
+        self.assertEqual((summary["phase"], summary["failed_phase"]), (None, None))
+
+
+class WorkflowCancelRequestTests(SimpleTestCase):
+    """Requests refused before the event store is opened, and the route."""
+
+    def test_invalid_cancel_reason_is_rejected_before_database_access(self):
+        not_an_object = "The request body must be empty or a JSON object."
+        bad_reason = (f"The reason must be a text of at most "
+                      f"{CANCEL_REASON_MAX_LENGTH} characters.")
+        for body, error in [
+            ("not json", not_an_object),
+            (json.dumps(["reason"]), not_an_object),
+            (json.dumps({"reason": 5}), bad_reason),
+            (json.dumps({"reason": "x" * (CANCEL_REASON_MAX_LENGTH + 1)}), bad_reason),
+        ]:
+            with self.subTest(body=body[:20]):
+                with patch.object(history, "history_tracker") as factory:
+                    status, response = cancel(uuid4(), requester(), body)
+                self.assertEqual((status, response), (400, {"error": error}))
+                factory.assert_not_called()
+
+    def test_cancel_requires_post(self):
+        request = RequestFactory().get(f"/api/analyzer/history/{uuid4()}/cancel/")
+        with patch.object(history, "history_tracker") as factory:
+            response = history.workflow_history_cancel(request, workflow_id=uuid4(),
+                                                       conn=requester())
+        self.assertEqual(response.status_code, 405)
+        factory.assert_not_called()
+
+    def test_cancel_backend_failure_does_not_expose_connection_details(self):
+        with patch.object(history, "history_tracker",
+                          side_effect=RuntimeError("postgres://secret")):
+            status, body = cancel(uuid4(), requester())
+        self.assertEqual(status, 503)
+        self.assertNotIn("secret", json.dumps(body))
+
+    def test_cancel_url_routes_to_cancel_view(self):
+        workflow_id = uuid4()
+        match = resolve(f"/api/analyzer/history/{workflow_id}/cancel/")
+        self.assertIs(match.func, history.workflow_history_cancel)
+        self.assertEqual(match.kwargs, {"workflow_id": workflow_id})

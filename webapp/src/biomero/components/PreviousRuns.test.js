@@ -151,6 +151,17 @@ test("failed runs without outputs hide the output section and use the correct UU
   expect(screen.queryByRole("region", { name: "Output data" })).not.toBeInTheDocument();
 });
 
+test("the no-outputs hint is hidden for cancelled runs, as for failed ones, and shown for done ones", async () => {
+  for (const [status, hinted] of [["CANCELLED", false], ["DONE", true]]) {
+    fetchWorkflowHistory.mockResolvedValue({ runs: [{ ...run, status }], total: 1 });
+    fetchWorkflowHistoryDetail.mockResolvedValue({ ...detail, status });
+    const { unmount } = render(<PreviousRuns onApply={jest.fn()} />);
+    await screen.findByRole("link", { name: "Search workflow results in OMERO" });
+    expect(!!screen.queryByText("No output objects found in recorded metadata.")).toBe(hinted);
+    unmount();
+  }
+});
+
 test("duration is calculated from recorded start and end, never guessed", () => {
   expect(durationLabel("2026-09-16T10:00:00Z", "2026-09-16T14:13:00Z")).toBe("4h 13m");
   expect(durationLabel("2026-09-16T10:00:00Z", null)).toBeNull();

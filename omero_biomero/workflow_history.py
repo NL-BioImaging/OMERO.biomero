@@ -1,19 +1,24 @@
-"""Read-only history and translation into the existing workflow dialog format."""
+"""Workflow run history, its translation into the existing workflow dialog
+format, and cancel requests for running workflows."""
 from contextlib import contextmanager
 from datetime import timezone
+import json
 import logging
 import os
 import re
+from types import SimpleNamespace
 from uuid import UUID
 
 from biomero import SlurmClient, WorkflowTracker
 from biomero.constants import workflow as wf, results, transfer, workflow_batched, slurm_env
-from biomero.constants import INFRASTRUCTURE_TASK_PREFIXES, workflow_status as wfs
 from biomero.database import JobProgressView, JobView, TaskExecution, WorkflowProgressView
+from biomero.eventsourcing import WorkflowRun
+from biomero.constants import (CANCEL_REASON_MAX_LENGTH, INFRASTRUCTURE_TASK_PREFIXES, cancel_outcome,
+                               workflow_status as wfs)
 from biomero.views import workflow_phase_for
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.urls import reverse, NoReverseMatch
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_GET, require_POST
 from eventsourcing.application import AggregateNotFoundError
 from omeroweb.webclient.decorators import login_required
 from sqlalchemy import select, or_, cast, String, func, extract
@@ -26,13 +31,28 @@ logger = logging.getLogger(__name__)
 # list. A workflow's own Slurm job states (JOB_<state>) all count as RUNNING.
 WORKFLOW_PHASES = (wfs.INITIALIZING, wfs.TRANSFERRING, wfs.CONVERTING, wfs.RUNNING,
                    wfs.RETRIEVING, wfs.POSTPROCESSING, wfs.DONE)
-WORKFLOW_STATUS_FILTERS = {'all': None, 'active': 'active', 'done': (wfs.DONE,), 'failed': (wfs.FAILED,)}
+WORKFLOW_STATUS_FILTERS = {'all': None, 'active': 'active', 'done': (wfs.DONE,), 'failed': (wfs.FAILED,),
+                          'cancelled': (wfs.CANCELLED,)}
 # The result import attaches each Slurm job log under NSCREATED + this suffix.
 SLURM_LOG_NAMESPACE_SUFFIX = '/SLURM/SLURM_GET_RESULTS'
 SLURM_LOG_LIMIT = 20
 # Rows the statistics return: the most used workflow versions, and the latest days.
 STATS_ROWS = 20
 STATS_DAYS = 90
+# The HTTP status of each outcome of biomero's checked cancel method that records or reports something.
+# A user who may not cancel a run gets the same 404 as for a run that does not exist (the view
+# answers it before this map), like the run detail, so the endpoint does not reveal someone else's run.
+CANCEL_OUTCOME_STATUS = {
+    cancel_outcome.REQUESTED: 202,
+    cancel_outcome.ALREADY_REQUESTED: 200,
+    cancel_outcome.FINISHED: 409,
+}
+CANCEL_OUTCOME_MESSAGES = {
+    cancel_outcome.REQUESTED: ("Cancel requested. The run stops at its next step "
+                               "and its Slurm jobs are cancelled."),
+    cancel_outcome.ALREADY_REQUESTED: "Cancel was already requested for this run.",
+    cancel_outcome.FINISHED: "This run already finished; there is nothing to cancel.",
+}
 
 
 # What a run recorded, matched on the server so that members get the meaning without the text (recorded text
@@ -83,6 +103,8 @@ class HistoryConfigurationError(ValueError):
 @contextmanager
 def history_tracker():
     # No SSH connection, analytics runner, projection rebuild or table creation.
+    # Saving through it only appends events: a cancel request is read from the
+    # run's events by whoever executes the run.
     configs = SlurmClient.load_config()
     # NL-BIOMERO web already receives the shared tracking database under the
     # importer setting. Prefer an explicitly configured workflow database.
@@ -366,18 +388,28 @@ def _restore_destinations(conn, config):
             'Choose an output destination before submitting.')
 
 
-def _batch_children(tracker, parent, tasks):
-    links = [(UUID(str(t.params['child_workflow_id'])), int(t.params['batch_index']) + 1)
-             for t in tasks if isinstance(t.params, dict)
-             and 'child_workflow_id' in t.params and 'batch_index' in t.params]
+def _batch_links(tasks):
+    """(child workflow id, 1-based batch index) of the batch tasks of a batched parent."""
+    return [(UUID(str(t.params['child_workflow_id'])), int(t.params['batch_index']) + 1)
+            for t in tasks if isinstance(t.params, dict)
+            and 'child_workflow_id' in t.params and 'batch_index' in t.params]
+
+
+def _visible_batch_statuses(tracker, parent, links):
+    """The status of each batch workflow the parent's user and group can see."""
     if not links:
-        return []
+        return {}
     table = WorkflowProgressView.__table__
     with tracker.factory.datastore.engine.connect() as db:
         rows = db.execute(select(table.c.workflow_id, table.c.status).where(
             table.c.workflow_id.in_([uid for uid, _ in links]),
             table.c.user == parent.user, table.c.group == parent.group)).mappings()
-        visible = {row['workflow_id']: row['status'] for row in rows}
+        return {row['workflow_id']: row['status'] for row in rows}
+
+
+def _batch_children(tracker, parent, tasks):
+    links = _batch_links(tasks)
+    visible = _visible_batch_statuses(tracker, parent, links)
     return [{'workflow_id': str(uid), 'index': index, 'status': visible[uid]}
             for uid, index in sorted(links, key=lambda link: link[1]) if uid in visible]
 
@@ -423,10 +455,28 @@ def _batch_context(tracker, run, tasks, config, conn):
         return
 
 
-def _steps(tracker, tasks):
+def _step_status(task, run_status, batch_status=None):
+    """A task the cancel closed shows CANCELLED in a cancelled run: it recorded that status before it failed.
+
+    A batch task of a cancelled batched parent is failed without that status; its batch workflow says
+    whether the cancel reached it.
+    """
+    if task.failed:
+        cancelled = task.status == wfs.CANCELLED or batch_status == wfs.CANCELLED
+        return wfs.CANCELLED if run_status == wfs.CANCELLED and cancelled else wfs.FAILED
+    return wfs.DONE if task.completed else (task.status or wfs.RUNNING)
+
+
+def _steps(tracker, run, tasks, run_status):
     """The run's tasks with their times and Slurm jobs, read from the projection tables."""
     if not tasks:
         return []
+    batch_status = {}
+    if run_status == wfs.CANCELLED:
+        visible = _visible_batch_statuses(tracker, run, _batch_links(tasks))
+        batch_status = {task.id: visible.get(UUID(str(task.params['child_workflow_id'])))
+                        for task in tasks if isinstance(task.params, dict)
+                        and 'child_workflow_id' in task.params and 'batch_index' in task.params}
     task_ids = [task.id for task in tasks]
     execution, job, progress = TaskExecution.__table__, JobView.__table__, JobProgressView.__table__
     with tracker.factory.datastore.engine.connect() as db:
@@ -442,7 +492,7 @@ def _steps(tracker, tasks):
         timing = times.get(task.id)
         steps.append({
             'task_id': str(task.id), 'name': task.task_name, 'version': task.task_version,
-            'status': wfs.FAILED if task.failed else wfs.DONE if task.completed else (task.status or wfs.RUNNING),
+            'status': _step_status(task, run_status, batch_status.get(task.id)),
             'started': _utc_timestamp(timing['start_time']) if timing else None,
             'ended': _utc_timestamp(timing['end_time']) if timing else None,
             'jobs': [{'slurm_job_id': row['slurm_job_id'], 'state': row['status'], 'progress': row['progress']}
@@ -459,11 +509,20 @@ def _phase_of(task_name, task_status=None):
 
 
 def _phase_summary(status, steps):
-    """The ordered phases, the phase a running run is in and the phase a failed run stopped in."""
+    """The ordered phases, the phase a running run is in and the phase a failed or cancelled run stopped in."""
     summary = {'phases': list(WORKFLOW_PHASES), 'phase': None, 'failed_phase': None}
     if status == wfs.FAILED:
         failed = next((step for step in reversed(steps) if step['status'] == wfs.FAILED), None)
         summary['failed_phase'] = _phase_of(failed['name']) if failed else None
+    elif status == wfs.CANCELLED:
+        # A cancelled run ends as failed: its failed or cancelled step, else the last step it started, is where it stopped.
+        stopped = next((step for step in reversed(steps) if step['status'] in (wfs.FAILED, wfs.CANCELLED)),
+                       steps[-1] if steps else None)
+        summary['failed_phase'] = _phase_of(stopped['name']) if stopped else None
+    elif status == wfs.CANCELLING:
+        # Still stopping: the phase of the step that has not ended yet.
+        running = next((step for step in reversed(steps) if step['status'] not in (wfs.DONE, wfs.FAILED)), None)
+        summary['phase'] = _phase_of(running['name'], running['status']) if running else None
     elif status in WORKFLOW_PHASES:
         summary['phase'] = status
     elif status.startswith(wfs.JOB_STATUS):
@@ -529,23 +588,31 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
                 config['status'] = db.execute(select(table.c.status).where(
                     table.c.workflow_id == run.id, table.c.user == run.user,
                     table.c.group == run.group)).scalar_one_or_none() or 'UNKNOWN'
+            config['cancel_requested'] = run.cancel_requested
+            config['cancel_reason'] = run.cancel_reason
+            config['cancel_requested_by'] = run.cancel_requested_by
+            config['cancel_requested_by_name'] = _display_names(
+                conn, 'Experimenter', {run.cancel_requested_by} - {None},
+                lambda user: user.getFullName()).get(run.cancel_requested_by)
+            config['can_cancel'] = _can_cancel(run.user, run.finished, run.cancel_requested, conn)
             config['ended'] = None
             config['error'] = None
-            from biomero.eventsourcing import WorkflowRun
             for stored in tracker.recorder.select_events(run.id, desc=True):
                 event = tracker.mapper.to_domain_event(stored)
                 if isinstance(event, (WorkflowRun.WorkflowCompleted, WorkflowRun.WorkflowFailed)):
                     config['ended'] = event.timestamp
                     config['error'] = getattr(event, 'error_message', None)
                     break
-            config['steps'] = _steps(tracker, tasks)
+            config['steps'] = _steps(tracker, run, tasks, config['status'])
             config.update(_phase_summary(config['status'], config['steps']))
             _close_steps(config['status'], config['steps'])
             _apply_recorded_text_policy(config, conn)
             if light:
                 # The status page refreshes a running run with this cheap answer: no OMERO lookups.
                 return JsonResponse({key: config[key] for key in (
-                    'workflow_id', 'status', 'ended', 'error', 'failure_reason', 'notes', 'steps', 'phases', 'phase', 'failed_phase')})
+                    'workflow_id', 'status', 'ended', 'error', 'failure_reason', 'notes', 'steps', 'phases', 'phase',
+                    'failed_phase', 'cancel_requested', 'cancel_reason', 'cancel_requested_by', 'cancel_requested_by_name',
+                    'can_cancel')})
             config['logs'] = _slurm_logs(conn, run.id)
             try:
                 config['inputs'] = _inputs(conn, config) if config['form']['IDs'] else []
@@ -576,6 +643,30 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
     except Exception:
         logger.exception('Could not read workflow history')
         return JsonResponse({'error': 'Workflow history is unavailable.'}, status=503)
+
+
+def _can_cancel(owner_id, ended, cancel_requested, conn):
+    """Whether the Abort button is offered: exactly when the cancel endpoint would record a request.
+
+    The rule on who may cancel is biomero's (``WorkflowRun.may_be_cancelled_by``); this side only
+    says who the session user is and that an administrator may cancel for others. The endpoint
+    decides again when it writes.
+
+    Args:
+        owner_id (int): ID of the run's user.
+        ended (bool): Whether the run already ended (done, failed or cancelled).
+        cancel_requested (bool): Whether a cancel was already requested.
+        conn (BlitzGateway): The connection of the current user.
+
+    Returns:
+        bool: True for a run that is still going, has no cancel request, and belongs to the
+            session user or is seen by an administrator.
+    """
+    if ended or cancel_requested:
+        return False
+    # Core's rule reads only the run's user, so a stand-in for the run is enough for a list row.
+    return WorkflowRun.may_be_cancelled_by(
+        SimpleNamespace(user=owner_id), conn.getEventContext().userId, may_cancel_others=conn.isAdmin())
 
 
 def _display_names(conn, kind, ids, label):
@@ -647,7 +738,9 @@ def workflow_history_list(request, conn=None, **kwargs):
                   'status': row['status'], 'started': _utc_timestamp(row['start_time']),
                   'name': row['name'], 'progress': row['progress'], 'task': row['task'],
                   'user': row['user'], 'user_name': users.get(row['user'], str(row['user'])),
-                  'group': row['group'], 'group_name': groups.get(row['group'], str(row['group']))}
+                  'group': row['group'], 'group_name': groups.get(row['group'], str(row['group'])),
+                  'can_cancel': _can_cancel(row['user'], row['status'] in wfs.FINAL,
+                                            row['status'] == wfs.CANCELLING, conn)}
                  for row in page]
         logger.debug(f'Listed {len(items)} of {total} workflow runs for {filters}')
         return JsonResponse({'runs': items, 'total': total, 'has_more': len(rows) > filters.limit,
@@ -655,6 +748,80 @@ def workflow_history_list(request, conn=None, **kwargs):
     except Exception:
         logger.exception('Could not list workflow history')
         return JsonResponse({'error': 'Workflow history is unavailable.'}, status=503)
+
+
+def requested_cancel_reason(request: HttpRequest) -> str:
+    """Read the optional reason from the body of a cancel request.
+
+    Args:
+        request (HttpRequest): The request; its body is empty or a JSON object
+            with an optional ``reason`` string.
+
+    Returns:
+        str: The reason without surrounding whitespace, or an empty string.
+
+    Raises:
+        ValueError: If the body is not a JSON object, or the reason is not a
+            string of at most ``CANCEL_REASON_MAX_LENGTH`` characters.
+    """
+    if not request.body:
+        return ""
+    try:
+        data = json.loads(request.body)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise ValueError("The request body must be empty or a JSON object.")
+    reason = data.get("reason") or ""
+    if not isinstance(reason, str) or len(reason) > CANCEL_REASON_MAX_LENGTH:
+        raise ValueError("The reason must be a text of at most "
+                         f"{CANCEL_REASON_MAX_LENGTH} characters.")
+    return reason.strip()
+
+
+@login_required()
+@require_POST
+def workflow_history_cancel(request, workflow_id, conn=None, **kwargs):
+    """Ask a running workflow to stop and cancel its Slurm jobs.
+
+    Only the run's owner or an OMERO administrator may cancel it; biomero applies that rule
+    (``WorkflowTracker.request_workflow_cancel_for_user``) and records who asked. Whoever
+    executes the run (inline script or detached supervisor) stops at its next step. Asking
+    again changes nothing.
+
+    Args:
+        request (HttpRequest): POST request; the optional JSON body
+            ``{"reason": "..."}`` is recorded with the request.
+        workflow_id (UUID): The run to cancel.
+        conn (BlitzGateway): The connection of the current user.
+
+    Returns:
+        JsonResponse: 202 when the cancel was recorded, 200 when it was
+            already requested, 409 when the run already finished (each with
+            ``workflow_id``, ``outcome`` and ``message``), or an ``error``
+            with 400, 404 (no such run, or not yours to cancel) or 503.
+    """
+    try:
+        reason = requested_cancel_reason(request)
+    except ValueError as error:
+        logger.debug(f"Cancel of workflow {workflow_id} refused: {error}")
+        return JsonResponse({"error": str(error)}, status=400)
+    try:
+        with history_tracker() as tracker:
+            outcome = tracker.request_workflow_cancel_for_user(
+                UUID(str(workflow_id)), conn.getEventContext().userId,
+                may_cancel_others=conn.isAdmin(), reason=reason)
+    except Exception:
+        logger.exception(f"Could not request cancel of workflow {workflow_id}")
+        return JsonResponse({"error": "Cancelling workflows is unavailable."}, status=503)
+    if outcome in (cancel_outcome.NOT_FOUND, cancel_outcome.NOT_ALLOWED):
+        return JsonResponse({"error": "Run not found."}, status=404)
+    if outcome not in CANCEL_OUTCOME_STATUS:
+        logger.error(f"Unknown outcome {outcome!r} of the cancel of workflow {workflow_id}")
+        return JsonResponse({"error": "Cancelling workflows is unavailable."}, status=503)
+    return JsonResponse({"workflow_id": str(workflow_id), "outcome": outcome,
+                         "message": CANCEL_OUTCOME_MESSAGES[outcome]},
+                        status=CANCEL_OUTCOME_STATUS[outcome])
 
 
 def _task_conditions(conn, filters):

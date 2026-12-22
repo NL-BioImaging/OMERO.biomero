@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from biomero import WorkflowTracker
 from biomero.eventsourcing import Task, WorkflowRun
@@ -94,13 +94,15 @@ class WorkflowListTests(ProjectionStoreCase):
         self.assertEqual((data["runs"][0]["user_name"], data["runs"][0]["group_name"]), ("1", "2"))
 
     def test_status_filter(self):
-        running, done, failed = (self.run_row(2, status="RUNNING"), self.run_row(3, status="DONE"),
-                                 self.run_row(4, status="FAILED"))
+        running, done, failed, cancelled, cancelling = (
+            self.run_row(2, status="RUNNING"), self.run_row(3, status="DONE"), self.run_row(4, status="FAILED"),
+            self.run_row(5, status="CANCELLED"), self.run_row(6, status="CANCELLING"))
         ids = lambda status: [run["workflow_id"] for run in self.call(history.workflow_history_list, {"status": status})[1]["runs"]]
-        self.assertEqual(ids("active"), [running])
+        self.assertEqual(ids("active"), [cancelling, running])
         self.assertEqual(ids("done"), [done])
         self.assertEqual(ids("failed"), [failed])
-        self.assertEqual(len(ids("all")), 3)
+        self.assertEqual(ids("cancelled"), [cancelled])
+        self.assertEqual(len(ids("all")), 5)
         self.assertEqual(self.call(history.workflow_history_list, {"status": "bogus"})[0], 400)
 
     def test_date_filter_reads_the_stored_utc_time_in_any_zone(self):
@@ -253,6 +255,114 @@ class WorkflowDetailTests(SimpleTestCase):
         with patch.object(history, "_inputs", return_value=[]), patch.object(history, "_outputs", return_value=([], False)):
             response = unwrapped(history.workflow_history_detail)(RequestFactory().get("/"), run.id, conn=conn)
         return response.status_code, json.loads(response.content)
+
+    def record_stopped_run(self, run_status, task_status, job_state):
+        """A run whose analysis task was failed by the cancel, with the status it recorded."""
+        run = WorkflowRun("Slurm Workflow", "", 1, 2)
+        analysis = Task(run.id, "segment", "v1", [15], {})
+        run.add_task(analysis.id)
+        analysis.add_job_id(77)
+        analysis.update_task_status(task_status)
+        analysis.fail_task("Cancelled: asked")
+        run.fail_workflow("Cancelled: asked")
+        self.writer.save(run, analysis)
+        self.insert(history.WorkflowProgressView, workflow_id=run.id, user=1, group=2, status=run_status,
+                    name="Slurm Workflow", main_task_name="segment", start_time=datetime.datetime(2026, 12, 2, 10))
+        self.insert(history.JobView, slurm_job_id=77, user=1, group=2, task_id=analysis.id)
+        self.insert(history.JobProgressView, slurm_job_id=77, status=job_state, progress="40%")
+        return run
+
+    def stopped_step(self, run_status, task_status, job_state):
+        _, data = self.detail(self.record_stopped_run(run_status, task_status, job_state), session())
+        return data["steps"][0], data["failed_phase"]
+
+    def test_outcome_notes_are_only_the_exact_sentences_each_once(self):
+        ended = "Slurm job 4242 had already ended (COMPLETED); its results were not imported."
+        other = "Slurm job 99 had already ended (FAILED); its results were not imported."
+        stopped = ("The import of the results was stopped; results already imported or queued for import "
+                   "stay in OMERO.")
+        cases = [
+            (f"Cancelled by Alice: wrong diameter. {ended}", [ended]),
+            (f"Cancelled by Alice. {ended} Slurm jobs [77] could not be cancelled. Traceback (most recent call last): "
+             f"File \"/opt/x.py\" {other}", [ended, other]),
+            (f"Cancelled by Alice: {ended} {ended}", [ended]),
+            (f"wrong diameter. {stopped} Traceback: boom", [stopped]),
+            (f"{stopped} {stopped} The import of the results was stopped; see /home/user/x.log", [stopped]),
+            ("Cancelled by Alice: wrong diameter. Traceback (most recent call last): boom", []),
+            ("Slurm job abc had already ended (<b>x</b>); its results were not imported. See /home/user/slurm-4242.out", []),
+            (None, []),
+        ]
+        for text, notes in cases:
+            with self.subTest(text=text):
+                self.assertEqual(history._outcome_notes(text), notes)
+
+    def test_a_step_the_cancel_closed_shows_cancelled_with_its_cancelled_job(self):
+        step, failed_phase = self.stopped_step("CANCELLED", "CANCELLED", "CANCELLED")
+        self.assertEqual((step["status"], step["jobs"][0]["state"], failed_phase), ("CANCELLED", "CANCELLED", "RUNNING"))
+
+    def test_a_step_that_never_recorded_the_cancel_still_shows_failed(self):
+        step, _ = self.stopped_step("CANCELLED", "RUNNING", "PENDING")
+        self.assertEqual(step["status"], "FAILED")
+
+    def test_a_failed_run_does_not_show_a_slurm_cancelled_task_as_cancelled(self):
+        step, failed_phase = self.stopped_step("FAILED", "CANCELLED by 1000", "CANCELLED")
+        self.assertEqual((step["status"], failed_phase), ("FAILED", "RUNNING"))
+
+    def test_a_failed_run_keeps_a_failed_task_failed_whatever_its_status(self):
+        step, failed_phase = self.stopped_step("FAILED", "CANCELLED", "CANCELLED")
+        self.assertEqual((step["status"], failed_phase), ("FAILED", "RUNNING"))
+
+    def record_batched_parent(self, run_status, batch_status, user=1, group=2):
+        """A batched parent whose batch task the script failed with the return code as its status."""
+        parent = WorkflowRun("Slurm Workflow (Batched)", "", 1, 2)
+        batch = Task(parent.id, "SLURM_Run_Workflow.py", "2.10", [15], {
+            "child_workflow_id": str(uuid4()), "batch_index": 0})
+        parent.add_task(batch.id)
+        batch.update_task_status("None")
+        batch.fail_task("Batch cancelled.")
+        parent.fail_workflow("Cancelled: asked")
+        self.writer.save(parent, batch)
+        self.insert(history.WorkflowProgressView, workflow_id=parent.id, user=1, group=2, status=run_status,
+                    name="Slurm Workflow (Batched)", main_task_name="batch", start_time=datetime.datetime(2026, 12, 2, 10))
+        self.insert(history.WorkflowProgressView, workflow_id=UUID(batch.params["child_workflow_id"]), user=user,
+                    group=group, status=batch_status, name="Slurm Workflow (Batched) (batch 1/1)",
+                    main_task_name="segment", start_time=datetime.datetime(2026, 12, 2, 10))
+        return parent
+
+    def batch_step(self, run_status, batch_status, **visibility):
+        _, data = self.detail(self.record_batched_parent(run_status, batch_status, **visibility), session())
+        return data["steps"][0]["status"], data["failed_phase"]
+
+    def test_a_batch_step_shows_cancelled_when_its_batch_workflow_is_cancelled(self):
+        self.assertEqual(self.batch_step("CANCELLED", "CANCELLED"), ("CANCELLED", "RUNNING"))
+
+    def test_each_batch_step_follows_its_own_batch_workflow(self):
+        parent = WorkflowRun("Slurm Workflow (Batched)", "", 1, 2)
+        tasks = []
+        for index, status in enumerate(("CANCELLED", "FAILED")):
+            child = uuid4()
+            task = Task(parent.id, "SLURM_Run_Workflow.py", "2.10", [15], {
+                "child_workflow_id": str(child), "batch_index": index})
+            parent.add_task(task.id)
+            task.fail_task("Batch cancelled.")
+            tasks.append(task)
+            self.insert(history.WorkflowProgressView, workflow_id=child, user=1, group=2, status=status,
+                        name="batch", main_task_name="segment", start_time=datetime.datetime(2026, 12, 2, 10))
+        parent.fail_workflow("Cancelled: asked")
+        self.writer.save(parent, *tasks)
+        self.insert(history.WorkflowProgressView, workflow_id=parent.id, user=1, group=2, status="CANCELLED",
+                    name="Slurm Workflow (Batched)", main_task_name="batch", start_time=datetime.datetime(2026, 12, 2, 10))
+        _, data = self.detail(parent, session())
+        self.assertEqual([step["status"] for step in data["steps"]], ["CANCELLED", "FAILED"])
+
+    def test_a_batch_step_stays_failed_when_its_batch_workflow_failed(self):
+        self.assertEqual(self.batch_step("CANCELLED", "FAILED")[0], "FAILED")
+
+    def test_a_batch_step_of_a_failed_parent_stays_failed(self):
+        self.assertEqual(self.batch_step("FAILED", "CANCELLED")[0], "FAILED")
+
+    def test_a_batch_step_stays_failed_when_its_batch_workflow_is_not_visible(self):
+        self.assertEqual(self.batch_step("CANCELLED", "CANCELLED", group=3)[0], "FAILED")
 
     def test_failed_run_reports_steps_with_slurm_job_phase_and_error(self):
         run = self.record_run()

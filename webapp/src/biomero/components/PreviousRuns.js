@@ -5,7 +5,7 @@ import { workflowSearchUrl } from "./HistoryDataPreview";
 import { durationLabel, startedLabel } from "../../shared/historyFormat";
 import HistoryObjectList from "./HistoryObjectList";
 
-export const statusIntent = status => ({ DONE: "success", FAILED: "danger", CANCELLED: "warning" }[status] || "primary");
+export const statusIntent = status => ({ DONE: "success", FAILED: "danger", CANCELLING: "warning", CANCELLED: "warning" }[status] || "primary");
 export { durationLabel };
 
 export function RunDataTabs({ detail }) {
@@ -207,7 +207,7 @@ export default function PreviousRuns({ isOpen = true, onApply, selection, embedd
       {detail.rerun_error && <Callout compact intent="warning" className="my-2">{detail.rerun_error}</Callout>}
       <RunDataTabs detail={detail} />
       <div className="flex flex-wrap items-center justify-end gap-2 my-2 text-xs">
-        {!detail.outputs?.length && (detail.status || page.runs.find(run => run.workflow_id === selectedId)?.status) !== "FAILED" &&
+        {!detail.outputs?.length && !["FAILED", "CANCELLED"].includes(detail.status || page.runs.find(run => run.workflow_id === selectedId)?.status) &&
           <span className="bp5-text-muted">{detail.outputs_unavailable ? "Result links are unavailable." : "No output objects found in recorded metadata."}</span>}
         <ButtonGroup minimal>
           {!detail.rerun_error && <Tooltip content="Inspect the recorded settings">

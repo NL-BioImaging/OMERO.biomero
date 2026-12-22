@@ -1,4 +1,5 @@
 import json
+import time
 import configparser
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -1782,8 +1783,24 @@ class DescriptorFileCacheTests(TestCase):
         by_suffix = {c.args[0]: c.args[2] for c in spy.call_args_list}
         key = f"workflow_metadata:wfA:{self.URL}"
         self.assertEqual(by_suffix[key], av.DESCRIPTOR_TTL_VERSIONED)
-        self.assertIsNone(by_suffix[f"{key}:stale"])
+        self.assertEqual(by_suffix[f"{key}:stale"], av.DESCRIPTOR_TTL_STALE)
+        self.assertEqual(av.DESCRIPTOR_TTL_STALE, 30 * 86400)
         self.assertIsNotNone(cache.get(f"{key}:stale"))
+
+    def test_stale_copy_is_served_within_30_days_and_gone_after(self):
+        calls = []
+        self.view(self.stub_client(calls))
+        cache = self.av._descriptor_cache()
+        key = f"workflow_metadata:wfA:{self.URL}"
+        cache.delete(key)  # the fresh copy expired
+        real = time.time
+        with patch("time.time", return_value=real() + 29 * 86400):
+            ok = self.view(self.stub_client(calls, fail=True))
+        self.assertEqual(ok["X-Cache"], "STALE")
+        self.assertEqual(ok.status_code, 200)
+        with patch("time.time", return_value=real() + 31 * 86400):
+            gone = self.view(self.stub_client(calls, fail=True))
+        self.assertNotEqual(gone.status_code, 200)
 
     def test_an_expired_entry_is_fetched_again_and_stale_is_served_on_error(self):
         calls = []

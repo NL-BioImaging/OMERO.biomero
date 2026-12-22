@@ -810,6 +810,9 @@ def _is_versioned_url(url_or_name: str) -> bool:
 # workflow version does not wait for them (the cache key holds the URL).
 DESCRIPTOR_TTL_VERSIONED = 86400
 DESCRIPTOR_TTL_UNVERSIONED = 3600
+# The ``:stale`` copy answers when GitHub fails. It must end too, or members
+# opening many version keys would fill the cache and evict real entries.
+DESCRIPTOR_TTL_STALE = 30 * 86400
 
 # Used when the site configures no real cache (OMERO.web's default is Django's
 # DummyCache, which stores nothing). First choice is a file cache in the web
@@ -941,8 +944,8 @@ def cached_descriptor(identifier, github_url, is_repo=False, no_cache=False):
         else DESCRIPTOR_TTL_UNVERSIONED
     )
     _cache_set(cache, cache_key, enriched, ttl)
-    # Always refresh the stale fallback with no expiry so it survives future 429s.
-    _cache_set(cache, stale_key, enriched, None)
+    # Refresh the stale fallback so it survives future 429s (for 30 days).
+    _cache_set(cache, stale_key, enriched, DESCRIPTOR_TTL_STALE)
     return enriched, "MISS"
 
 
@@ -976,7 +979,7 @@ def get_workflow_metadata(request, conn=None, **kwargs):
       workflow's version in the admin settings reads a new entry at once.
     - Versioned URLs (/tree/vX.Y.Z) are immutable → 24-hour TTL.
     - Unversioned URLs                           → 1-hour TTL.
-    - A separate ``*:stale`` key is stored indefinitely so that when GitHub
+    - A separate ``*:stale`` key is stored for 30 days so that when GitHub
       returns a rate-limit error (429) the last known good data is served
       instead of a hard error.
     """

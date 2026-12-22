@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState } from "react";
+import React, { createContext, useContext, useRef, useState } from "react";
 import {
   fetchomeroFileTreeData,
   fetchFolderData,
@@ -20,7 +20,7 @@ import {
   fetchSlurmStatus,
 } from "./apiService";
 import { getDjangoConstants } from "./constants";
-import { transformStructure, extractGroups } from "./utils";
+import { transformStructure, extractGroups, mapWithLimit } from "./utils";
 import { historyParametersUnchanged } from "./biomero/runHistory";
 import {
   CONTAINER_IMAGES_COMPLETE,
@@ -44,6 +44,14 @@ const INFRA_PARAMS = new Set([
 
 const MAX_INPUT_IDS_SHOWN = 20;
 
+// Workflow descriptors loaded at once: the browser opens six connections per
+// host and OMERO.web runs five workers by default; the rest stay free.
+const WORKFLOW_METADATA_CONCURRENCY = 3;
+
+
+// What the toast says when the server gave no sentence of its own.
+const startFailedMessage = (err) =>
+  err.response ? "The workflow could not be started." : err.message;
 
 export const WorkflowSubmitToast = ({
   workflowName,
@@ -199,6 +207,8 @@ export const AppProvider = ({ children }) => {
     workflowMetadata: null,
     capabilities: {},
     workflowStatusTooltipShown: false,
+    // Set by Analyze > Status: the run to find in Run > Previous runs.
+    reuseRunQuery: null,
     inputDatasets: [],
     // Full image lists of the selected input datasets and plates, by tree key.
     inputContainerImages: {},
@@ -380,9 +390,10 @@ export const AppProvider = ({ children }) => {
       toaster.show({
         intent: "danger",
         icon: "error",
-        message: `${workflowName}: ${err.message}: ${
-          err.response?.data?.error
-        } (Params: ${JSON.stringify(params, null, 2)})`,
+        // The server's sentence only: no parameters, no client error text.
+        message: `${workflowName}: ${
+          err.response?.data?.error || startFailedMessage(err)
+        }`,
         timeout: 0,
       });
       setError(err.message);
@@ -466,8 +477,12 @@ export const AppProvider = ({ children }) => {
       const workflows = response?.workflows || [];
 
       // Fetch metadata for each workflow (includes githubUrl)
-      const metadata = await Promise.all(
-        workflows.map((workflow) => fetchWorkflowMetadata(workflow))
+      // A few at a time, so the page the user opens next is not queued
+      // behind all of them.
+      const metadata = await mapWithLimit(
+        workflows,
+        WORKFLOW_METADATA_CONCURRENCY,
+        (workflow) => fetchWorkflowMetadata(workflow)
       );
 
       // Prepare the metadata including GitHub URL per workflow
@@ -680,38 +695,54 @@ export const AppProvider = ({ children }) => {
     }
   };
 
+  // Script details come from the script processor, which may be missing. One
+  // answer without it stops all further requests until the user retries.
+  const scriptProcessorAvailable = useRef(true);
+  const [scriptProcessor, setScriptProcessor] = useState({
+    available: true,
+    attempt: 0,
+  });
+
+  // Resolves to "ok", "no_processor" or "error"; each card keeps its own
+  // loading and error state, so a slow or failed read never shows elsewhere.
   const fetchScriptDetails = async (scriptId, directory) => {
-    setLoading(true);
+    if (!scriptProcessorAvailable.current) return "no_processor";
     try {
       const data = await fetchScriptData(scriptId, directory);
-      const fetchedScript = { id: scriptId, ...data.script_menu[0] };
+      if (data.processor_available === false) {
+        scriptProcessorAvailable.current = false;
+        setScriptProcessor((prev) => ({ ...prev, available: false }));
+        return "no_processor";
+      }
+      const details = data.script_menu?.[0];
+      if (!details) return "error";
+      const fetchedScript = { id: scriptId, ...details };
 
-      // Helper function to recursively update the nested structure
+      // Recursively update the matching script in the nested structure
       const updateNestedScripts = (nodes) =>
         nodes.map((node) => {
           if (node.id === scriptId) {
-            // Update the matching script
             return { ...node, ...fetchedScript };
           } else if (node.ul) {
-            // Recursively update child nodes if `ul` exists
             return { ...node, ul: updateNestedScripts(node.ul) };
           }
-          return node; // No change for non-matching nodes
+          return node;
         });
 
-      const updatedScripts = updateNestedScripts(state.scripts);
-      
-      // Update the state with the updated nested scripts
       setState((prevState) => ({
         ...prevState,
         scripts: updateNestedScripts(prevState.scripts),
       }));
+      return "ok";
     } catch (err) {
-      setError("Error fetching script data.");
       console.error("Failed to fetch script data:", err);
-    } finally {
-      setLoading(false);
+      return "error";
     }
+  };
+
+  const retryScriptProcessor = () => {
+    scriptProcessorAvailable.current = true;
+    setScriptProcessor((prev) => ({ available: true, attempt: prev.attempt + 1 }));
   };
 
   const openScriptWindow = (scriptUrl) => {
@@ -837,6 +868,8 @@ export const AppProvider = ({ children }) => {
         loadGroups,
         loadScripts,
         fetchScriptDetails,
+        scriptProcessor,
+        retryScriptProcessor,
         openScriptWindow,
         openImportScriptWindow,
         loadWorkflows,

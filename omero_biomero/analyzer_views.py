@@ -840,6 +840,14 @@ def _build_file_descriptor_cache():
     path = os.path.join(omerodir, "var", DESCRIPTOR_CACHE_DIR)
     try:
         os.makedirs(path, mode=0o700, exist_ok=True)
+        if hasattr(os, "geteuid"):
+            # An existing directory may be shared or writable by others.
+            info = os.stat(path)
+            if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                logger.warning(
+                    f"{path} is not private to the web user, caching per web "
+                    "worker only")
+                return None
         with tempfile.TemporaryFile(dir=path):
             pass
     except OSError as exc:
@@ -849,9 +857,11 @@ def _build_file_descriptor_cache():
         return None
     try:
         from importlib.metadata import version
-        prefix = version("omero-biomero")
-    except Exception:
+        prefix = f"{version('omero-biomero')}-{version('biomero')}"
+    except Exception as exc:
+        logger.info(f"No version in the descriptor cache key prefix: {exc}")
         prefix = ""
+    logger.info(f"Workflow descriptors are cached in {path}")
     # The version prefix keeps an upgraded install from reading entries of an older shape.
     return FileBasedCache(path, {
         "TIMEOUT": DESCRIPTOR_TTL_UNVERSIONED,

@@ -1851,3 +1851,13 @@ class DescriptorFileCacheTests(TestCase):
             params = {"n": "5"}
             self.assertEqual(self.av.prepare_workflow_parameters("nope", params), params)
         build.assert_not_called()
+
+    def test_a_directory_others_can_write_is_not_used(self):
+        import os
+
+        if not hasattr(os, "geteuid"):
+            self.skipTest("POSIX permissions only")
+        path = os.path.join(self.omerodir, "var", "biomero-descriptor-cache")
+        os.makedirs(path)
+        os.chmod(path, 0o777)
+        self.assertIs(self.av._descriptor_cache(), self.av._local_descriptor_cache)

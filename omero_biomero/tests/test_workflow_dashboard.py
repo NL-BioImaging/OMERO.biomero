@@ -276,6 +276,26 @@ class WorkflowDetailTests(SimpleTestCase):
         _, data = self.detail(self.record_stopped_run(run_status, task_status, job_state), session())
         return data["steps"][0], data["failed_phase"]
 
+    def test_outcome_notes_are_only_the_exact_sentences_each_once(self):
+        ended = "Slurm job 4242 had already ended (COMPLETED); its results were not imported."
+        other = "Slurm job 99 had already ended (FAILED); its results were not imported."
+        stopped = ("The import of the results was stopped; results already imported or queued for import "
+                   "stay in OMERO.")
+        cases = [
+            (f"Cancelled by Alice: wrong diameter. {ended}", [ended]),
+            (f"Cancelled by Alice. {ended} Slurm jobs [77] could not be cancelled. Traceback (most recent call last): "
+             f"File \"/opt/x.py\" {other}", [ended, other]),
+            (f"Cancelled by Alice: {ended} {ended}", [ended]),
+            (f"wrong diameter. {stopped} Traceback: boom", [stopped]),
+            (f"{stopped} {stopped} The import of the results was stopped; see /home/user/x.log", [stopped]),
+            ("Cancelled by Alice: wrong diameter. Traceback (most recent call last): boom", []),
+            ("Slurm job abc had already ended (<b>x</b>); its results were not imported. See /home/user/slurm-4242.out", []),
+            (None, []),
+        ]
+        for text, notes in cases:
+            with self.subTest(text=text):
+                self.assertEqual(history._outcome_notes(text), notes)
+
     def test_a_step_the_cancel_closed_shows_cancelled_with_its_cancelled_job(self):
         step, failed_phase = self.stopped_step("CANCELLED", "CANCELLED", "CANCELLED")
         self.assertEqual((step["status"], step["jobs"][0]["state"], failed_phase), ("CANCELLED", "CANCELLED", "RUNNING"))

@@ -1,4 +1,5 @@
 import json
+import time
 import configparser
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -9,12 +10,6 @@ from django.test import TestCase
 def _member_conn():
     conn = MagicMock()
     conn.isAdmin.return_value = False
-    return conn
-
-
-def _admin_conn():
-    conn = _member_conn()
-    conn.isAdmin.return_value = True
     return conn
 
 
@@ -35,6 +30,13 @@ class AnalyzerViewsTests(TestCase):
     def setUp(self):
         from omero_biomero import analyzer_views as av
 
+        # OMERO.web's default: a cache that stores nothing, so the fallback is used.
+        from django.core.cache.backends.dummy import DummyCache
+
+        patcher = patch("omero_biomero.analyzer_views.caches",
+                        {"default": DummyCache("dummy", {})})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         av._local_descriptor_cache.clear()
         self.addCleanup(av._local_descriptor_cache.clear)
         av.invalidate_workflow_config()
@@ -1024,152 +1026,6 @@ class AnalyzerViewsTests(TestCase):
         self.assertIn("inputs", data)
         self.assertIn("githubUrl", data)
 
-    # --- get_workflow_metadata: which repositories may be looked up ---
-    def _lookup(self, repo=None, name=None, admin=False, headers=None, stub=None,
-                timeout="", **stub_attrs):
-        """Call the view as a member or an admin; return (response, stub class)."""
-        from omero_biomero import analyzer_views as av
-
-        av._descriptor_cache().clear()
-        stub = type("StubSlurm", (stub or self._StubSlurmBase,), {"calls": [], **stub_attrs})
-        config = configparser.ConfigParser()
-        config["UI"] = {"descriptor_lookup_timeout": timeout}
-        request = SimpleNamespace(
-            method="GET", GET={"repo": repo} if repo else {}, headers=headers or {})
-        conn = MagicMock()
-        conn.isAdmin.return_value = admin
-        with self._config_of(stub), \
-                patch("omero_biomero.analyzer_views.SlurmClient", stub), \
-                patch.object(stub, "load_config", create=True, return_value=config):
-            return _raw("get_workflow_metadata")(request, conn=conn, name=name), stub
-
-    def test_member_may_look_up_another_version_of_a_configured_repository(self):
-        # The version-change notice (#32) asks for the configured URL with another version.
-        for repo in ("https://github.com/org/wfA/tree/v2.0.0",
-                     "https://github.com/ORG/WfA/tree/v1.0.0"):
-            with self.subTest(repo=repo):
-                resp, stub = self._lookup(repo=repo)
-                self.assertEqual(resp.status_code, 200)
-                self.assertEqual(stub.calls[0][0], repo)
-
-    def test_member_cannot_look_up_an_unconfigured_repository(self):
-        from omero_biomero.analyzer_views import _descriptor_cache as cache
-
-        resp, stub = self._lookup(repo="https://github.com/other/wfB")
-        self.assertEqual(resp.status_code, 403)
-        self.assertEqual(stub.calls, [])
-        self.assertIsNone(cache().get(
-            "workflow_metadata:https://github.com/other/wfB:https://github.com/other/wfB"))
-
-    def test_member_cannot_read_an_unconfigured_repository_from_the_cache(self):
-        from omero_biomero.analyzer_views import _descriptor_cache
-
-        repo = "https://github.com/other/wfB"
-        resp, _ = self._lookup(repo=repo)  # clears the cache first
-        _descriptor_cache().set(f"workflow_metadata:{repo}:{repo}", {"name": "admin lookup"})
-        request = SimpleNamespace(method="GET", GET={"repo": repo}, headers={})
-        conn = MagicMock()
-        conn.isAdmin.return_value = False
-        with self._config_of(self._StubSlurmBase):
-            resp = _raw("get_workflow_metadata")(request, conn=conn)
-        self.assertEqual(resp.status_code, 403)
-
-    def test_admin_may_look_up_any_valid_repository(self):
-        resp, stub = self._lookup(repo="https://github.com/other/wfB", admin=True)
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(stub.calls), 1)
-
-    def test_malformed_or_non_github_repository_is_a_bad_request(self):
-        for repo in ("https://example.com/org/wfA", "http://github.com/org/wfA",
-                     "https://github.com/org", "https://github.com/org/wfA?x=1"):
-            for admin in (False, True):
-                with self.subTest(repo=repo, admin=admin):
-                    resp, stub = self._lookup(repo=repo, admin=admin)
-                    self.assertEqual(resp.status_code, 400)
-                    self.assertEqual(stub.calls, [])
-
-    def test_only_admins_can_skip_the_cache(self):
-        from omero_biomero.analyzer_views import _descriptor_cache
-
-        for admin, expected_calls in ((False, 0), (True, 1)):
-            with self.subTest(admin=admin):
-                repo = "https://github.com/org/wfA"
-                _, _ = self._lookup(repo=repo, admin=admin)  # clears the cache first
-                _descriptor_cache().set(f"workflow_metadata:{repo}:{repo}", {"cached": True})
-                request = SimpleNamespace(method="GET", GET={"repo": repo},
-                                          headers={"Cache-Control": "no-cache"})
-                conn = MagicMock()
-                conn.isAdmin.return_value = admin
-                stub = type("StubSlurm", (self._StubSlurmBase,), {"calls": []})
-                with self._config_of(stub), patch(
-                        "omero_biomero.analyzer_views.SlurmClient", stub):
-                    resp = _raw("get_workflow_metadata")(request, conn=conn)
-                self.assertEqual(resp.status_code, 200)
-                self.assertEqual(len(stub.calls), expected_calls)
-
-    def test_descriptor_lookups_use_the_admin_timeout_without_retries(self):
-        for timeout, expected in (("", 5), ("12", 12), ("0", 5), ("61", 5), ("slow", 5)):
-            with self.subTest(timeout=timeout):
-                _, by_repo = self._lookup(repo="https://github.com/org/wfA", timeout=timeout)
-                _, by_name = self._lookup(name="wfA", timeout=timeout)
-                self.assertEqual(by_repo.calls, [("https://github.com/org/wfA", expected, 0)])
-                self.assertEqual(by_name.calls, [("wfA", expected, 0)])
-
-    def test_run_parameter_preparation_uses_the_short_lookup(self):
-        from omero_biomero.analyzer_views import prepare_workflow_parameters
-
-        stub = type("StubSlurm", (self._StubSlurmBase,), {"calls": []})
-        with patch("omero_biomero.analyzer_views.SlurmClient", stub), \
-                patch.object(stub, "load_config", create=True, return_value=configparser.ConfigParser()):
-            prepare_workflow_parameters("wfA", {"p": 1})
-        self.assertEqual(stub.calls, [("wfA", 5, 0)])
-
-    def test_failed_lookup_serves_the_stale_copy_or_a_safe_error(self):
-        from omero_biomero.analyzer_views import _descriptor_cache
-
-        class Failing(self._StubSlurmBase):
-            def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
-                raise RuntimeError("secret internal detail")
-
-        repo = "https://github.com/org/wfA"
-        resp, _ = self._lookup(repo=repo, stub=Failing)
-        self.assertEqual(resp.status_code, 502)
-        self.assertNotIn("secret", resp.content.decode())
-
-        _descriptor_cache().set(f"workflow_metadata:{repo}:{repo}:stale", {"name": "old"})
-        request = SimpleNamespace(method="GET", GET={"repo": repo}, headers={})
-        conn = MagicMock()
-        conn.isAdmin.return_value = False
-        with self._config_of(Failing):
-            resp = _raw("get_workflow_metadata")(request, conn=conn)
-        self.assertEqual(resp["X-Cache"], "STALE")
-
-    def test_a_configured_repository_that_is_not_a_repository_url_is_skipped(self):
-        resp, _ = self._lookup(repo="https://github.com/org/wfA",
-                               slurm_model_repos={"bad": "", "wfA": "https://github.com/org/wfA"})
-        self.assertEqual(resp.status_code, 200)
-        resp, _ = self._lookup(repo="https://github.com/other/wfB",
-                               slurm_model_repos={"bad": ""})
-        self.assertEqual(resp.status_code, 403)
-
-    def test_other_value_errors_are_not_shown(self):
-        class Invalid(self._StubSlurmBase):
-            def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
-                raise ValueError("1 validation error for Descriptor input_value=secret")
-
-        resp, _ = self._lookup(repo="https://github.com/org/wfA", stub=Invalid)
-        self.assertEqual(resp.status_code, 502)
-        self.assertNotIn("input_value", resp.content.decode())
-
-    def test_descriptor_not_found_text_is_passed_on(self):
-        class NotFound(self._StubSlurmBase):
-            def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
-                raise ValueError("No descriptor file found for repository: x")
-
-        resp, _ = self._lookup(repo="https://github.com/org/wfA", stub=NotFound)
-        self.assertEqual(resp.status_code, 502)
-        self.assertIn("No descriptor file found", json.loads(resp.content)["error"])
-
     # --- get_workflow_metadata descriptor cache ---
     def _cached_metadata_call(self, stub, name="wfA", default_cache=None):
         """Call the view once with ``stub`` as SlurmClient."""
@@ -1181,8 +1037,14 @@ class AnalyzerViewsTests(TestCase):
             "omero_biomero.analyzer_views.caches",
             {"default": default_cache or DummyCache("dummy", {})},
         ):
-            resp = _raw("get_workflow_metadata")(request, conn=_member_conn(), name=name)
+            resp = _raw("get_workflow_metadata")(request, name=name)
         return resp
+
+    @staticmethod
+    def _conn(admin=False):
+        conn = MagicMock()
+        conn.isAdmin.return_value = admin
+        return conn
 
     def _config_of(self, stub):
         """Context: ``stub`` is the parsed configuration and config client."""
@@ -1256,14 +1118,12 @@ class AnalyzerViewsTests(TestCase):
             method="GET", GET={}, headers={"Cache-Control": "no-cache"})
         from django.core.cache.backends.dummy import DummyCache
 
-        admin = _member_conn()
-        admin.isAdmin.return_value = True
-
         with self._config_of(stub), patch(
             "omero_biomero.analyzer_views.caches",
             {"default": DummyCache("dummy", {})},
         ):
-            resp = _raw("get_workflow_metadata")(request, conn=admin, name="wfA")
+            resp = _raw("get_workflow_metadata")(
+                request, conn=self._conn(admin=True), name="wfA")
         self.assertEqual(resp["X-Cache"], "MISS")
         self.assertEqual(len(calls), 2)
 
@@ -1303,11 +1163,11 @@ class AnalyzerViewsTests(TestCase):
         patched = {"default": DummyCache("dummy", {})}
         with self._config_of(stub), patch(
                 "omero_biomero.analyzer_views.caches", patched):
-            _raw("get_workflow_metadata")(request, conn=_admin_conn())
+            _raw("get_workflow_metadata")(request, conn=self._conn(admin=True))
         with patch("omero_biomero.analyzer_views._workflow_config") as no_config, \
                 patch("omero_biomero.analyzer_views._config_client") as no_client, \
                 patch("omero_biomero.analyzer_views.caches", patched):
-            resp = _raw("get_workflow_metadata")(request, conn=_admin_conn())
+            resp = _raw("get_workflow_metadata")(request, conn=self._conn(admin=True))
         self.assertEqual(resp["X-Cache"], "HIT")
         no_config.assert_not_called()
         no_client.assert_not_called()
@@ -1357,6 +1217,159 @@ class AnalyzerViewsTests(TestCase):
     def test_workflow_metadata_fails_without_stale_copy(self):
         broken, _ = self._counting_stub(fail=True)
         self.assertEqual(self._cached_metadata_call(broken).status_code, 502)
+
+    # --- get_workflow_metadata: which repositories may be looked up ---
+    def _lookup(self, repo=None, name=None, admin=False, headers=None, stub=None,
+                timeout="", **stub_attrs):
+        """Call the view as a member or an admin; return (response, stub class)."""
+        from omero_biomero import analyzer_views as av
+
+        av._local_descriptor_cache.clear()
+        stub = type("StubSlurm", (stub or self._StubSlurmBase,), {"calls": [], **stub_attrs})
+        config = configparser.ConfigParser()
+        config["UI"] = {"descriptor_lookup_timeout": timeout}
+        self._as_config(stub)
+        request = SimpleNamespace(
+            method="GET", GET={"repo": repo} if repo else {}, headers=headers or {})
+        conn = MagicMock()
+        conn.isAdmin.return_value = admin
+        with patch("omero_biomero.analyzer_views.SlurmClient", stub), \
+                patch.object(stub, "load_config", create=True, return_value=config):
+            return _raw("get_workflow_metadata")(request, conn=conn, name=name), stub
+
+    def _cache_key(self, repo):
+        return f"workflow_metadata:{repo}:{repo}"
+
+    def test_member_may_look_up_another_version_of_a_configured_repository(self):
+        # The version-change notice (#32) asks for the configured URL with another version.
+        for repo in ("https://github.com/org/wfA/tree/v2.0.0",
+                     "https://github.com/ORG/WfA/tree/v1.0.0"):
+            with self.subTest(repo=repo):
+                resp, stub = self._lookup(repo=repo)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(stub.calls[0][0], repo)
+
+    def test_member_cannot_look_up_an_unconfigured_repository(self):
+        from omero_biomero import analyzer_views as av
+
+        repo = "https://github.com/other/wfB"
+        resp, stub = self._lookup(repo=repo)
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(stub.calls, [])
+        self.assertIsNone(av._local_descriptor_cache.get(self._cache_key(repo)))
+
+    def test_member_cannot_read_an_unconfigured_repository_from_the_cache(self):
+        from omero_biomero import analyzer_views as av
+
+        repo = "https://github.com/other/wfB"
+        resp, _ = self._lookup(repo=repo)  # clears the cache first
+        av._local_descriptor_cache.set(self._cache_key(repo), {"name": "admin lookup"})
+        request = SimpleNamespace(method="GET", GET={"repo": repo}, headers={})
+        conn = MagicMock()
+        conn.isAdmin.return_value = False
+        with patch("omero_biomero.analyzer_views.SlurmClient", self._StubSlurmBase):
+            resp = _raw("get_workflow_metadata")(request, conn=conn)
+        self.assertEqual(resp.status_code, 403)
+
+    def test_admin_may_look_up_any_valid_repository(self):
+        resp, stub = self._lookup(repo="https://github.com/other/wfB", admin=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(stub.calls), 1)
+
+    def test_malformed_or_non_github_repository_is_a_bad_request(self):
+        for repo in ("https://example.com/org/wfA", "http://github.com/org/wfA",
+                     "https://github.com/org", "https://github.com/org/wfA?x=1"):
+            for admin in (False, True):
+                with self.subTest(repo=repo, admin=admin):
+                    resp, stub = self._lookup(repo=repo, admin=admin)
+                    self.assertEqual(resp.status_code, 400)
+                    self.assertEqual(stub.calls, [])
+
+    def test_only_admins_can_skip_the_cache(self):
+        from omero_biomero import analyzer_views as av
+
+        cache = av._local_descriptor_cache
+        for admin, expected_calls in ((False, 0), (True, 1)):
+            with self.subTest(admin=admin):
+                repo = "https://github.com/org/wfA"
+                _, _ = self._lookup(repo=repo, admin=admin)  # clears the cache first
+                cache.set(self._cache_key(repo), {"cached": True})
+                request = SimpleNamespace(method="GET", GET={"repo": repo},
+                                          headers={"Cache-Control": "no-cache"})
+                conn = MagicMock()
+                conn.isAdmin.return_value = admin
+                stub = type("StubSlurm", (self._StubSlurmBase,), {"calls": []})
+                self._as_config(stub)
+                with patch("omero_biomero.analyzer_views.SlurmClient", stub):
+                    resp = _raw("get_workflow_metadata")(request, conn=conn)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(len(stub.calls), expected_calls)
+
+    def test_descriptor_lookups_use_the_admin_timeout_without_retries(self):
+        for timeout, expected in (("", 5), ("12", 12), ("0", 5), ("61", 5), ("slow", 5)):
+            with self.subTest(timeout=timeout):
+                _, by_repo = self._lookup(repo="https://github.com/org/wfA", timeout=timeout)
+                _, by_name = self._lookup(name="wfA", timeout=timeout)
+                self.assertEqual(by_repo.calls, [("https://github.com/org/wfA", expected, 0)])
+                self.assertEqual(by_name.calls, [("wfA", expected, 0)])
+
+    def test_run_parameter_preparation_uses_the_short_lookup(self):
+        from omero_biomero.analyzer_views import prepare_workflow_parameters
+
+        stub = type("StubSlurm", (self._StubSlurmBase,), {"calls": []})
+        self._as_config(stub)
+        with patch("omero_biomero.analyzer_views.SlurmClient", stub), \
+                patch.object(stub, "load_config", create=True, return_value=configparser.ConfigParser()):
+            prepare_workflow_parameters("wfA", {"p": 1})
+        self.assertEqual(stub.calls, [("wfA", 5, 0)])
+
+    def test_failed_lookup_serves_the_stale_copy_or_a_safe_error(self):
+        from omero_biomero import analyzer_views as av
+
+        cache = av._local_descriptor_cache
+
+        class Failing(self._StubSlurmBase):
+            def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
+                raise RuntimeError("secret internal detail")
+
+        repo = "https://github.com/org/wfA"
+        resp, _ = self._lookup(repo=repo, stub=Failing)
+        self.assertEqual(resp.status_code, 502)
+        self.assertNotIn("secret", resp.content.decode())
+
+        cache.set(f"{self._cache_key(repo)}:stale", {"name": "old"})
+        request = SimpleNamespace(method="GET", GET={"repo": repo}, headers={})
+        conn = MagicMock()
+        conn.isAdmin.return_value = False
+        with patch("omero_biomero.analyzer_views.SlurmClient", Failing):
+            resp = _raw("get_workflow_metadata")(request, conn=conn)
+        self.assertEqual(resp["X-Cache"], "STALE")
+
+    def test_a_configured_repository_that_is_not_a_repository_url_is_skipped(self):
+        resp, _ = self._lookup(repo="https://github.com/org/wfA",
+                               slurm_model_repos={"bad": "", "wfA": "https://github.com/org/wfA"})
+        self.assertEqual(resp.status_code, 200)
+        resp, _ = self._lookup(repo="https://github.com/other/wfB",
+                               slurm_model_repos={"bad": ""})
+        self.assertEqual(resp.status_code, 403)
+
+    def test_other_value_errors_are_not_shown(self):
+        class Invalid(self._StubSlurmBase):
+            def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
+                raise ValueError("1 validation error for Descriptor input_value=secret")
+
+        resp, _ = self._lookup(repo="https://github.com/org/wfA", stub=Invalid)
+        self.assertEqual(resp.status_code, 502)
+        self.assertNotIn("input_value", resp.content.decode())
+
+    def test_descriptor_not_found_text_is_passed_on(self):
+        class NotFound(self._StubSlurmBase):
+            def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
+                raise ValueError("No descriptor file found for repository: x")
+
+        resp, _ = self._lookup(repo="https://github.com/org/wfA", stub=NotFound)
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("No descriptor file found", json.loads(resp.content)["error"])
 
     def test_workflow_compute_options_follow_the_admin_gpu_policy(self):
         from omero_biomero.analyzer_views import workflow_compute_options
@@ -1456,6 +1469,7 @@ class AnalyzerViewsTests(TestCase):
                 }
             }
 
+        self._as_config(StubSlurm)
         with patch("omero_biomero.analyzer_views.SlurmClient", StubSlurm):
             params = {"p_int": "5", "p_float": "2.5", "other": "val"}
             converted = prepare_workflow_parameters("wfA", params)
@@ -1631,6 +1645,245 @@ class WorkflowConfigReadTests(TestCase):
         self.assertTrue(av._workflow_config().inject_gpu_flag)
         with patch.dict(os.environ, {name: "false"}):
             self.assertFalse(av._workflow_config().inject_gpu_flag)
+
+
+class DescriptorFileCacheTests(TestCase):
+    """The descriptor cache survives a web restart and is shared by the workers (#147)."""
+
+    URL = "https://github.com/org/wfA/tree/v1.0.0"
+
+    def setUp(self):
+        import os
+        import shutil
+        import tempfile
+        from django.core.cache.backends.dummy import DummyCache
+        from omero_biomero import analyzer_views as av
+
+        self.av = av
+        self.omerodir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.omerodir, True)
+        env = patch.dict(os.environ, {"OMERODIR": self.omerodir})
+        env.start()
+        self.addCleanup(env.stop)
+        site = patch.object(av, "caches", {"default": DummyCache("dummy", {})})
+        site.start()
+        self.addCleanup(site.stop)
+        self.restart()
+        self.addCleanup(self.restart)
+        av._local_descriptor_cache.clear()
+        self.addCleanup(av._local_descriptor_cache.clear)
+
+    def restart(self):
+        """What an omeroweb restart does to this module's state."""
+        self.av._file_descriptor_cache = None
+        self.av._file_cache_checked = False
+        self.av.invalidate_workflow_config()
+
+    def stub_client(self, calls, fail=False):
+        url = self.URL
+
+        class Client:
+            slurm_model_repos = {"wfA": url}
+
+            def generic_descriptor_from_github(self, name, timeout=None, max_retries=None):
+                calls.append(name)
+                if fail:
+                    raise RuntimeError("GitHub 429")
+                return {"inputs": [{"id": "n", "type": "Number", "default-value": 1}]}
+
+        return Client()
+
+    def view(self, client, headers=None, admin=False):
+        conn = MagicMock()
+        conn.isAdmin.return_value = admin
+        request = SimpleNamespace(method="GET", GET={}, headers=headers or {})
+        with patch.object(self.av, "_workflow_config", return_value=client), \
+                patch.object(self.av, "_config_client", return_value=client):
+            return _raw("get_workflow_metadata")(request, conn=conn, name="wfA")
+
+    # --- _config_client ---
+    def test_config_client_resolves_no_descriptors(self):
+        av = self.av
+        fake = MagicMock()
+        with patch.object(av, "SlurmClient", fake), \
+                patch.object(av, "_config_signature", return_value="sig"), \
+                patch.object(av, "_parse_workflow_config", return_value=MagicMock()):
+            av._config_client()
+        fake.from_config.assert_called_once_with(
+            config_only=True, resolve_workflow_images=False)
+
+    # --- the order of the fallbacks ---
+    def test_dummy_site_cache_falls_back_to_a_file_cache_in_the_omero_var_dir(self):
+        import os
+        from django.core.cache.backends.filebased import FileBasedCache
+
+        cache = self.av._descriptor_cache()
+        self.assertIsInstance(cache, FileBasedCache)
+        expected = os.path.join(self.omerodir, "var", "biomero-descriptor-cache")
+        self.assertEqual(os.path.abspath(cache._dir), os.path.abspath(expected))
+        self.assertTrue(os.path.isdir(expected))
+
+    def test_a_configured_site_cache_wins(self):
+        from django.core.cache.backends.locmem import LocMemCache
+
+        site = LocMemCache("site-147", {})
+        self.addCleanup(site.clear)
+        with patch.object(self.av, "caches", {"default": site}):
+            self.assertIs(self.av._descriptor_cache(), site)
+
+    def test_an_unusable_directory_falls_back_to_the_process_cache(self):
+        import os
+        # A file where the "var" directory should be.
+        with open(os.path.join(self.omerodir, "var"), "w") as stream:
+            stream.write("x")
+        self.assertIs(self.av._descriptor_cache(), self.av._local_descriptor_cache)
+
+    def test_no_omerodir_falls_back_to_the_process_cache(self):
+        import os
+
+        with patch.dict(os.environ):
+            os.environ.pop("OMERODIR")
+            self.assertIs(self.av._descriptor_cache(), self.av._local_descriptor_cache)
+
+    def test_the_directory_is_probed_once(self):
+        with patch.object(self.av, "_build_file_descriptor_cache",
+                          return_value=None) as build:
+            self.av._descriptor_cache()
+            self.av._descriptor_cache()
+        build.assert_called_once()
+
+    # --- restart survival and sharing ---
+    def test_a_descriptor_survives_a_restart(self):
+        calls = []
+        first = self.view(self.stub_client(calls))
+        self.assertEqual(first["X-Cache"], "MISS")
+        self.restart()
+        self.av._local_descriptor_cache.clear()
+        # After the restart no client may be built and GitHub is not asked.
+        with patch.object(self.av, "_workflow_config") as config, \
+                patch.object(self.av, "_config_client") as build:
+            config.return_value.slurm_model_repos = {"wfA": self.URL}
+            request = SimpleNamespace(method="GET", GET={}, headers={})
+            second = _raw("get_workflow_metadata")(
+                request, conn=MagicMock(), name="wfA")
+        build.assert_not_called()
+        self.assertEqual(second["X-Cache"], "HIT")
+        self.assertEqual(calls, ["wfA"])
+        self.assertEqual(json.loads(second.content), json.loads(first.content))
+
+    def test_two_workers_share_an_entry(self):
+        from django.core.cache.backends.filebased import FileBasedCache
+
+        calls = []
+        self.view(self.stub_client(calls))
+        path = self.av._descriptor_cache()._dir
+        other_worker = FileBasedCache(path, {"KEY_PREFIX": self.av._descriptor_cache().key_prefix})
+        key = f"workflow_metadata:wfA:{self.URL}"
+        self.assertEqual(other_worker.get(key)["githubUrl"], self.URL)
+
+    def test_lifetimes_and_stale_copy_in_the_file_cache(self):
+        av = self.av
+        cache = av._descriptor_cache()
+        with patch.object(cache, "set", wraps=cache.set) as spy:
+            self.view(self.stub_client([]))
+        by_suffix = {c.args[0]: c.args[2] for c in spy.call_args_list}
+        key = f"workflow_metadata:wfA:{self.URL}"
+        self.assertEqual(by_suffix[key], av.DESCRIPTOR_TTL_VERSIONED)
+        self.assertEqual(by_suffix[f"{key}:stale"], av.DESCRIPTOR_TTL_STALE)
+        self.assertEqual(av.DESCRIPTOR_TTL_STALE, 30 * 86400)
+        self.assertIsNotNone(cache.get(f"{key}:stale"))
+
+    def test_stale_copy_is_served_within_30_days_and_gone_after(self):
+        calls = []
+        self.view(self.stub_client(calls))
+        cache = self.av._descriptor_cache()
+        key = f"workflow_metadata:wfA:{self.URL}"
+        cache.delete(key)  # the fresh copy expired
+        real = time.time
+        with patch("time.time", return_value=real() + 29 * 86400):
+            ok = self.view(self.stub_client(calls, fail=True))
+        self.assertEqual(ok["X-Cache"], "STALE")
+        self.assertEqual(ok.status_code, 200)
+        with patch("time.time", return_value=real() + 31 * 86400):
+            gone = self.view(self.stub_client(calls, fail=True))
+        self.assertNotEqual(gone.status_code, 200)
+
+    def test_an_expired_entry_is_fetched_again_and_stale_is_served_on_error(self):
+        calls = []
+        self.view(self.stub_client(calls))
+        cache = self.av._descriptor_cache()
+        cache.delete(f"workflow_metadata:wfA:{self.URL}")  # the fresh copy expired
+        again = self.view(self.stub_client(calls))
+        self.assertEqual(again["X-Cache"], "MISS")
+        cache.delete(f"workflow_metadata:wfA:{self.URL}")
+        stale = self.view(self.stub_client(calls, fail=True))
+        self.assertEqual(stale["X-Cache"], "STALE")
+        self.assertEqual(stale.status_code, 200)
+
+    def test_a_changed_repository_url_reads_a_new_entry(self):
+        calls = []
+        self.view(self.stub_client(calls))
+        self.URL = "https://github.com/org/wfA/tree/v2.0.0"
+        resp = self.view(self.stub_client(calls))
+        self.assertEqual(resp["X-Cache"], "MISS")
+        self.assertEqual(json.loads(resp.content)["githubUrl"], self.URL)
+
+    def test_a_broken_cache_does_not_fail_the_request(self):
+        cache = self.av._descriptor_cache()
+        with patch.object(cache, "get", side_effect=OSError("disk")), \
+                patch.object(cache, "set", side_effect=OSError("disk")):
+            resp = self.view(self.stub_client([]))
+        self.assertEqual(resp.status_code, 200)
+
+    def test_only_admins_skip_the_file_cache(self):
+        calls = []
+        self.view(self.stub_client(calls))
+        member = self.view(self.stub_client(calls), headers={"Cache-Control": "no-cache"})
+        admin = self.view(self.stub_client(calls), headers={"Cache-Control": "no-cache"}, admin=True)
+        self.assertEqual((member["X-Cache"], admin["X-Cache"]), ("HIT", "MISS"))
+        self.assertEqual(len(calls), 2)
+
+    # --- both callers use the one helper ---
+    def test_both_callers_use_the_cached_lookup(self):
+        av = self.av
+        client = self.stub_client([])
+        with patch.object(av, "cached_descriptor",
+                          return_value=({"inputs": []}, "HIT")) as helper, \
+                patch.object(av, "_workflow_config", return_value=client):
+            self.view(client)
+            av.prepare_workflow_parameters("wfA", {"p": 1})
+        self.assertEqual(helper.call_count, 2)
+        self.assertEqual(helper.call_args_list[1].args, ("wfA", self.URL))
+
+    def test_starting_a_workflow_after_the_form_makes_no_client_and_no_lookup(self):
+        calls = []
+        self.view(self.stub_client(calls))  # the form's descriptor lookup
+        self.restart()
+        with patch.object(self.av, "_workflow_config") as config, \
+                patch.object(self.av, "_config_client") as build:
+            config.return_value.slurm_model_repos = {"wfA": self.URL}
+            converted = self.av.prepare_workflow_parameters("wfA", {"n": "5"})
+        build.assert_not_called()
+        self.assertEqual(calls, ["wfA"])
+        self.assertEqual(converted["n"], 5)
+
+    def test_preparing_an_unknown_workflow_returns_the_parameters_unchanged(self):
+        with patch.object(self.av, "_workflow_config") as config, \
+                patch.object(self.av, "_config_client") as build:
+            config.return_value.slurm_model_repos = {}
+            params = {"n": "5"}
+            self.assertEqual(self.av.prepare_workflow_parameters("nope", params), params)
+        build.assert_not_called()
+
+    def test_a_directory_others_can_write_is_not_used(self):
+        import os
+
+        if not hasattr(os, "geteuid"):
+            self.skipTest("POSIX permissions only")
+        path = os.path.join(self.omerodir, "var", "biomero-descriptor-cache")
+        os.makedirs(path)
+        os.chmod(path, 0o777)
+        self.assertIs(self.av._descriptor_cache(), self.av._local_descriptor_cache)
 
 
 MARKER = "SECRET-MARKER-/srv/omero/host:5432"

@@ -3,11 +3,13 @@ import json
 import logging
 import os
 import re
+import tempfile
 import threading
 from collections import namedtuple
 from urllib.parse import urlsplit
 from django.core.cache import caches
 from django.core.cache.backends.dummy import DummyCache
+from django.core.cache.backends.filebased import FileBasedCache
 from django.core.cache.backends.locmem import LocMemCache
 
 from biomero import SlurmClient
@@ -772,8 +774,10 @@ def _workflow_config():
 def _config_client():
     """Return a config-only SlurmClient for fetching a descriptor.
 
-    Built once per web worker and configuration: construction fetches every
-    configured descriptor. It never opens a connection, so it is shared. The
+    Built once per web worker and configuration, without the descriptor
+    lookups of ``init_workflows`` (``resolve_workflow_images=False``: the web
+    only reads ``slurm_model_repos`` from it, never ``slurm_model_images``).
+    It never opens a connection, so it is shared. The
     build runs under its own lock, so requests that only need the parsed
     workflows (the list, cache hits) are not held up by it, and a failed
     build is simply tried again by the next miss.
@@ -785,7 +789,8 @@ def _config_client():
             client = _config_cache["client"]
         if client is not None:
             return client
-        client = SlurmClient.from_config(config_only=True)
+        client = SlurmClient.from_config(
+            config_only=True, resolve_workflow_images=False)
         with _config_lock:
             if _config_cache["signature"] == signature:
                 _config_cache["client"] = client
@@ -808,25 +813,159 @@ def _is_versioned_url(url_or_name: str) -> bool:
 # workflow version does not wait for them (the cache key holds the URL).
 DESCRIPTOR_TTL_VERSIONED = 86400
 DESCRIPTOR_TTL_UNVERSIONED = 3600
+# The ``:stale`` copy answers when GitHub fails. It must end too, or members
+# opening many version keys would fill the cache and evict real entries.
+DESCRIPTOR_TTL_STALE = 30 * 86400
 
 # Used when the site configures no real cache (OMERO.web's default is Django's
-# DummyCache, which stores nothing): one per web worker process, so each worker
-# fetches a descriptor once. Sharing between workers needs a site cache
-# (omero.web.caches).
+# DummyCache, which stores nothing). First choice is a file cache in the web
+# user's own directory: shared by the web workers and kept over a restart, so
+# the first Run load after a restart makes no GitHub request. A site cache
+# (omero.web.caches) replaces both. The last fallback is per worker process.
+DESCRIPTOR_CACHE_DIR = "biomero-descriptor-cache"
+DESCRIPTOR_CACHE_MAX_ENTRIES = 5000
 _local_descriptor_cache = LocMemCache("biomero-workflow-descriptors", {})
+_file_descriptor_cache = None
+_file_cache_lock = threading.Lock()
+_file_cache_checked = False
+
+
+def _build_file_descriptor_cache():
+    """Return a FileBasedCache under ``<OMERODIR>/var``, or None when unusable.
+
+    The directory must belong to the web user: FileBasedCache reads pickles,
+    so a shared (world-writable) directory such as the temp directory is not
+    acceptable. Django creates the directory with mode 0700.
+    """
+    omerodir = os.environ.get("OMERODIR")
+    if not omerodir:
+        logger.warning(
+            "OMERODIR is not set: workflow descriptors are cached per web "
+            "worker only (configure omero.web.caches to share them)")
+        return None
+    path = os.path.join(omerodir, "var", DESCRIPTOR_CACHE_DIR)
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        if hasattr(os, "geteuid"):
+            # An existing directory may be shared or writable by others.
+            info = os.stat(path)
+            if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                logger.warning(
+                    f"{path} is not private to the web user, caching per web "
+                    "worker only")
+                return None
+        with tempfile.TemporaryFile(dir=path):
+            pass
+    except OSError as exc:
+        logger.warning(
+            f"Cannot use {path} for the descriptor cache, caching per web "
+            f"worker only: {exc}")
+        return None
+    try:
+        from importlib.metadata import version
+        prefix = f"{version('omero-biomero')}-{version('biomero')}"
+    except Exception as exc:
+        logger.info(f"No version in the descriptor cache key prefix: {exc}")
+        prefix = ""
+    logger.info(f"Workflow descriptors are cached in {path}")
+    # The version prefix keeps an upgraded install from reading entries of an older shape.
+    return FileBasedCache(path, {
+        "TIMEOUT": DESCRIPTOR_TTL_UNVERSIONED,
+        "KEY_PREFIX": prefix,
+        "OPTIONS": {"MAX_ENTRIES": DESCRIPTOR_CACHE_MAX_ENTRIES},
+    })
 
 
 def _descriptor_cache():
     """Return the cache for workflow descriptors.
 
-    The site's default cache when it stores anything (shared by all web
-    workers), else a process-local one, so the descriptors are not fetched
-    from GitHub again on every page load.
+    The site's default cache when it stores anything; else the file cache
+    (shared by the web workers, kept over a restart); else a process-local one.
     """
+    global _file_descriptor_cache, _file_cache_checked
     default = caches["default"]
-    if isinstance(default, DummyCache):
-        return _local_descriptor_cache
-    return default
+    if not isinstance(default, DummyCache):
+        return default
+    with _file_cache_lock:
+        if not _file_cache_checked:
+            _file_descriptor_cache = _build_file_descriptor_cache()
+            _file_cache_checked = True
+        return _file_descriptor_cache or _local_descriptor_cache
+
+
+def cached_descriptor(identifier, github_url, is_repo=False, no_cache=False):
+    """Return a workflow descriptor from the cache, else from GitHub.
+
+    The one lookup shared by the descriptor endpoint and the workflow start,
+    so a start uses the descriptor the form was built from and makes no GitHub
+    request on a hit. The key holds the URL, so a changed version reads a new
+    entry at once; a failed fetch falls back to the ``:stale`` copy.
+
+    Args:
+        identifier: The configured workflow name, or the repository URL.
+        github_url: The repository URL the descriptor is read from.
+        is_repo: True when ``identifier`` is a ``?repo=`` URL, not a name.
+        no_cache: Skip the read (the caller decides who may).
+
+    Returns:
+        (descriptor, "HIT" | "MISS" | "STALE"). The descriptor has
+        ``githubUrl`` (and ``name`` for a configured workflow).
+
+    Raises:
+        Exception: The fetch error, when there is no stale copy.
+    """
+    cache = _descriptor_cache()
+    cache_key = f"workflow_metadata:{identifier}:{github_url}"
+    stale_key = f"{cache_key}:stale"
+    if not no_cache:
+        cached = _cache_get(cache, cache_key)
+        if cached is not None:
+            return cached, "HIT"
+    try:
+        client = _config_client()
+        target = identifier
+        if not is_repo and client.slurm_model_repos.get(identifier) != github_url:
+            # The configuration changed between the lookup and the client:
+            # fetch the URL the cache key names, not the client's own.
+            target = github_url
+        metadata = web_descriptor_lookup(client, target)
+        if is_repo:
+            enriched = {**metadata, "githubUrl": github_url}
+        else:
+            enriched = {**metadata, "name": identifier, "githubUrl": github_url}
+    except Exception as e:
+        # On GitHub rate-limit (or any transient error) try to serve stale data.
+        stale = _cache_get(cache, stale_key)
+        if stale is not None:
+            logger.warning(
+                f"GitHub error for {identifier!r} — serving stale cache: {e}")
+            return stale, "STALE"
+        raise
+    ttl = (
+        DESCRIPTOR_TTL_VERSIONED
+        if _is_versioned_url(github_url)
+        else DESCRIPTOR_TTL_UNVERSIONED
+    )
+    _cache_set(cache, cache_key, enriched, ttl)
+    # Refresh the stale fallback so it survives future 429s (for 30 days).
+    _cache_set(cache, stale_key, enriched, DESCRIPTOR_TTL_STALE)
+    return enriched, "MISS"
+
+
+def _cache_get(cache, key):
+    """Read the cache; a broken cache is a miss, not a failed request."""
+    try:
+        return cache.get(key)
+    except Exception as exc:
+        logger.warning(f"Descriptor cache read failed: {exc}")
+        return None
+
+
+def _cache_set(cache, key, value, ttl):
+    try:
+        cache.set(key, value, ttl)
+    except Exception as exc:
+        logger.warning(f"Descriptor cache write failed: {exc}")
 
 
 @login_required()
@@ -843,7 +982,7 @@ def get_workflow_metadata(request, conn=None, **kwargs):
       workflow's version in the admin settings reads a new entry at once.
     - Versioned URLs (/tree/vX.Y.Z) are immutable → 24-hour TTL.
     - Unversioned URLs                           → 1-hour TTL.
-    - A separate ``*:stale`` key is stored indefinitely so that when GitHub
+    - A separate ``*:stale`` key is stored for 30 days so that when GitHub
       returns a rate-limit error (429) the last known good data is served
       instead of a hard error.
     """
@@ -861,66 +1000,25 @@ def get_workflow_metadata(request, conn=None, **kwargs):
         if refusal is not None:
             return refusal
 
-    identifier = repo_url or workflow_name
-    cache = _descriptor_cache()
     # Only admins may skip the cache; it protects the GitHub rate limit.
     no_cache = "no-cache" in request.headers.get("Cache-Control", "") and conn.isAdmin()
-    cache_key = None
-
-    def hit(data):
-        response = JsonResponse(data)
-        response["X-Cache"] = "HIT"
-        return response
 
     try:
         # The key is known without building a SlurmClient, so a cached
         # descriptor is served from the parsed configuration alone.
         if repo_url:
-            github_url = repo_url
+            identifier, github_url = repo_url, repo_url
         else:
             repos = _workflow_config().slurm_model_repos
             if workflow_name not in repos:
                 return JsonResponse({"error": "Workflow not found"}, status=404)
-            github_url = repos[workflow_name]
-        cache_key = f"workflow_metadata:{identifier}:{github_url}"
-        cached = None if no_cache else cache.get(cache_key)
-        if cached is not None:
-            return hit(cached)
-
-        client = _config_client()
-        target = identifier
-        if not repo_url and client.slurm_model_repos.get(
-                workflow_name) != github_url:
-            # The configuration changed between the lookup and the client:
-            # fetch the URL the cache key names, not the client's own.
-            target = github_url
-        metadata = web_descriptor_lookup(client, target)
-        if repo_url:
-            enriched = {**metadata, "githubUrl": repo_url}
-        else:
-            enriched = {**metadata, "name": workflow_name, "githubUrl": github_url}
-
-        ttl = (
-            DESCRIPTOR_TTL_VERSIONED
-            if _is_versioned_url(github_url)
-            else DESCRIPTOR_TTL_UNVERSIONED
-        )
-        cache.set(cache_key, enriched, ttl)
-        # Always refresh the stale fallback with no expiry so it survives future 429s.
-        cache.set(f"{cache_key}:stale", enriched, None)
-        response = JsonResponse(enriched)
-        response["X-Cache"] = "MISS"
+            identifier, github_url = workflow_name, repos[workflow_name]
+        data, status = cached_descriptor(
+            identifier, github_url, is_repo=bool(repo_url), no_cache=no_cache)
+        response = JsonResponse(data)
+        response["X-Cache"] = status
         return response
     except Exception as e:
-        # On GitHub rate-limit (or any transient error) try to serve stale data.
-        stale = cache.get(f"{cache_key}:stale") if cache_key else None
-        if stale is not None:
-            logger.warning(
-                f"GitHub error for {identifier!r} — serving stale cache: {e}"
-            )
-            response = JsonResponse(stale)
-            response["X-Cache"] = "STALE"
-            return response
         # Only core's not-found and rate-limit messages are shown; anything else gets a fixed sentence
         # and the exception stays in the log.
         if str(e).startswith(SHOWN_DESCRIPTOR_ERRORS):
@@ -1010,7 +1108,7 @@ def get_workflows(request, conn=None, **kwargs):
             cache_key = (
                 f"script_details:{script_id}:{file_hash}" if file_hash else None
             )
-            cached = cache.get(cache_key) if cache_key else None
+            cached = _cache_get(cache, cache_key) if cache_key else None
             if cached is not None:
                 script_menu_data.append(cached)
                 continue
@@ -1050,7 +1148,7 @@ def get_workflows(request, conn=None, **kwargs):
             logger.info(f"Fetched params for script {script_id}: {params}")
             script_data = _script_details(script_id, params)
             if cache_key:
-                cache.set(cache_key, script_data, SCRIPT_DETAILS_TTL)
+                _cache_set(cache, cache_key, script_data, SCRIPT_DETAILS_TTL)
             script_menu_data.append(script_data)
         except Exception:
             logger.exception(f"Error fetching script details for script {script_id}")
@@ -1074,15 +1172,15 @@ def prepare_workflow_parameters(workflow_name, params):
     int(float(val)) handles "1.0" -> 1 since int("1.0") raises ValueError.
     """
     try:
-        # Get the workflow descriptor using SlurmClient
-        with SlurmClient.from_config(config_only=True) as sc:
-            if workflow_name not in sc.slurm_model_images:
-                logger.warning(
-                    f"Workflow {workflow_name} not found in BIOMERO config"
-                )
-                return params
+        # The descriptor the form was built from: no GitHub request on a hit.
+        repos = _workflow_config().slurm_model_repos
+        if workflow_name not in repos:
+            logger.warning(
+                f"Workflow {workflow_name} not found in BIOMERO config"
+            )
+            return params
 
-            metadata = web_descriptor_lookup(sc, workflow_name)
+        metadata, _ = cached_descriptor(workflow_name, repos[workflow_name])
     except Exception as e:
         logger.warning(
             f"Could not fetch workflow metadata for {workflow_name}: {e}"

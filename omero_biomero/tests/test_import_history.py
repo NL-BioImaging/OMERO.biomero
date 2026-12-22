@@ -179,7 +179,9 @@ class ImportHistoryTests(SimpleTestCase):
         self.assertEqual(len(data["files"]), 30)
         self.assertEqual(data["files"][3], {"name": "f3.tif", "target": {"type": "image", "id": 501}})
         self.assertIsNone(data["files"][4]["target"])
-        self.assertEqual(data["failure"], "Preprocessing failed. See container logs for details.")
+        # The recorded text is for administrators; the member gets the reason code.
+        self.assertIsNone(data["failure"])
+        self.assertEqual(data["failure_reason"], "preprocessing_failed")
         self.assertEqual(data["preprocessing"], "converter:1")
         self.assertEqual(data["destination"], {"type": "screen", "id": 12})
 
@@ -188,7 +190,44 @@ class ImportHistoryTests(SimpleTestCase):
         self.add(order, "Import Failed", datetime.datetime(2026, 12, 1, 9, 0, tzinfo=UTC), description="Import failed.")
         self.add(order, "Import Completed", datetime.datetime(2026, 12, 1, 9, 5, tzinfo=UTC))
         status, data = self.detail(order)
-        self.assertEqual((status, data["failure"]), (200, None))
+        self.assertEqual((status, data["failure"], data["failure_reason"]), (200, None, None))
+
+    def test_failure_text_goes_to_administrators_only_and_every_viewer_gets_the_reason_code(self):
+        order = str(uuid4())
+        text = "Error during import: java.io.IOException: Permission denied: /data/lab/secret-path/a.tif"
+        self.add(order, "Import Failed", datetime.datetime(2026, 12, 1, 9, 0, tzinfo=UTC), description=text)
+        for admin in (False, True):
+            with self.subTest(admin=admin):
+                response = unwrapped(import_history.import_history_detail)(
+                    RequestFactory().get("/"), order, conn=session(admin=admin))
+                body = response.content.decode()
+                data = json.loads(body)
+                self.assertEqual(data["failure_reason"], "file_unreadable")
+                self.assertEqual(data["failure"], text if admin else None)
+                self.assertEqual("secret-path" in body, admin)
+
+    def test_failure_reason_codes_follow_the_recorded_texts(self):
+        cases = [
+            ("Preprocessing failed. See container logs for details.", "preprocessing_failed"),
+            ("Order refused: every file must be a local path inside the import folders (base_dir).", "folder_not_importable"),
+            ("loci.formats.FormatException: Invalid TIFF file", "file_unreadable"),
+            ("User 'alice' or group 'lab' not recognized. Contact admin.", "not_allowed"),
+            ("Error: SecurityViolation: cannot link to Dataset 7", "not_allowed"),
+            ("loci.formats.UnknownFormatException: Unknown file format", "unsupported_format"),
+            ("Unrecognized format: .xyz", "unsupported_format"),
+            ("OMERO connection problem. Retry later; if it repeats, contact admin.", "connection_problem"),
+            ("Import interrupted after registration began. Reconcile existing objects; do not reimport.",
+             "stopped_after_registration"),
+            ("Failed to read /data/a.tif: Permission denied", "file_unreadable"),
+            ("Something nobody has seen", None),
+            (None, None),
+            # File names and the failed file list never pick a reason.
+            ("Import failed for data package 1234. Failed files: ['/data/lab/t128-connect.tif', '/data/lab/unreadable-timeout.tif']", None),
+            ("Import failed for /data/x/permission denied corrupt.tif targeting Dataset 7", None),
+        ]
+        for text, code in cases:
+            with self.subTest(text=text):
+                self.assertEqual(import_history.failure_reason(text), code)
 
     def test_detail_of_an_unknown_or_foreign_order_is_not_found_but_an_administrator_may_open_it(self):
         bobs = str(uuid4())

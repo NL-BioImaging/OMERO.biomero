@@ -90,7 +90,7 @@ export default function WorkflowRunDetail({ id, onReuse }) {
         {usesGpu !== undefined && ` · ${usesGpu ? "GPU" : "CPU"}`}
       </div>
       <PhaseStepper detail={detail} />
-      {detail.status === "FAILED" && <FailureSummary hint={workflowFailureHint(detail.failed_phase, detail.logs.length > 0, failedDetails)} details={failedDetails}>
+      {detail.status === "FAILED" && <FailureSummary hint={workflowFailureHint(detail.failed_phase, detail.logs.length > 0, detail.failure_reason)} details={failedDetails || undefined}>
         <Button intent="primary" icon="repeat" disabled={!!detail.rerun_error} onClick={() => onReuse(detail.workflow_id)}>Reuse settings</Button>
       </FailureSummary>}
       <section aria-label="Steps"><H6 className="m-0 mb-1">Steps</H6>

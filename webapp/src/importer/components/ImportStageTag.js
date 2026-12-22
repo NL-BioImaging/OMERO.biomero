@@ -14,6 +14,7 @@ const STAGE_STYLES = {
 };
 const RUNNING_STYLE = { intent: "primary", icon: "refresh" };
 
+export const isFailedStage = stage => stage === STAGE_FAILED;
 export const isFinalStage = stage => stage === STAGE_COMPLETED || stage === STAGE_FAILED;
 
 /** The tint of a table row: green when the import completed, red when it failed. */

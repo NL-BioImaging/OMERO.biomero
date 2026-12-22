@@ -4,16 +4,17 @@ import ScriptCardGroup from "./ScriptCardGroup";
 import SearchBar from "./SearchBar";
 import UploadButton from "./UploadButton";
 import { getDjangoConstants } from "../../constants";
-import { Tabs, Tab } from "@blueprintjs/core";
+import { Button, Callout, Tabs, Tab } from "@blueprintjs/core";
 import "@blueprintjs/core/lib/css/blueprint.css";
 
 const TabContainer = () => {
   const { user } = getDjangoConstants();
-  const { state } = useAppContext();
+  const { state, scriptProcessor, retryScriptProcessor } = useAppContext();
   const [searchQuery, setSearchQuery] = useState("");
   const [filteredData, setFilteredData] = useState(state.scripts);
   const [hasWritePrivileges, setHasWritePrivileges] = useState(false);
   const [openSectionsPerTab, setOpenSectionsPerTab] = useState({}); // Track open section per tab
+  const [selectedTabId, setSelectedTabId] = useState(null);
 
   useEffect(() => {
     setHasWritePrivileges(user.isAdmin);
@@ -70,6 +71,11 @@ const TabContainer = () => {
     }
   }, [filteredData]);
 
+  // Only the cards of the selected tab's open section ask for their details.
+  const activeTabId = filteredData.some((f) => f.name === selectedTabId)
+    ? selectedTabId
+    : filteredData[0]?.name;
+
   const renderScripts = (folder) => {
     const tabKey = folder.name;
     
@@ -85,6 +91,7 @@ const TabContainer = () => {
               folder={group} 
               folderId={folderId}
               isOpen={isOpen}
+              tabActive={tabKey === activeTabId}
               onToggle={(folderId) => {
                 setOpenSectionsPerTab(prev => ({
                   ...prev,
@@ -113,10 +120,24 @@ const TabContainer = () => {
         </div>
       </div>
 
+      {scriptProcessor?.available === false && (
+        <Callout intent="warning" icon="warning-sign" className="mb-4">
+          <p>
+            No script processor is available. Script details cannot be loaded
+            and scripts cannot be started until it is back.
+          </p>
+          <Button icon="refresh" onClick={retryScriptProcessor}>
+            Retry
+          </Button>
+        </Callout>
+      )}
+
       {/* Tabs with static headers and scrollable content */}
       <div className="flex-1 overflow-hidden">
         <Tabs
           id="script-tabs"
+          selectedTabId={activeTabId}
+          onChange={(tabId) => setSelectedTabId(tabId)}
           renderActiveTabPanelOnly={false}
           animate={true}
           large={true}

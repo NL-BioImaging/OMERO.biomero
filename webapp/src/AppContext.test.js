@@ -1,7 +1,30 @@
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, act } from "@testing-library/react";
 
-import { WorkflowSubmitToast } from "./AppContext";
+import { AppProvider, useAppContext, WorkflowSubmitToast } from "./AppContext";
+import { fetchScriptData, runWorkflow } from "./apiService";
+
+jest.mock("./apiService", () => ({
+  ...jest.requireActual("./apiService"),
+  fetchScriptData: jest.fn(),
+  runWorkflow: jest.fn(),
+}));
+const mockToastShow = jest.fn();
+const mockToaster = { show: mockToastShow }; // stable, or the provider re-renders forever
+jest.mock("@blueprintjs/core", () => {
+  const React = require("react");
+  return {
+    ...jest.requireActual("@blueprintjs/core"),
+    OverlayToaster: React.forwardRef((props, ref) => {
+      React.useImperativeHandle(ref, () => mockToaster, []);
+      return null;
+    }),
+  };
+});
+jest.mock("./constants", () => ({
+  ...jest.requireActual("./constants"),
+  getDjangoConstants: () => ({ user: { active_group_id: 1 }, urls: {}, ui: {} }),
+}));
 
 
 const props = {
@@ -36,4 +59,70 @@ test("submission names the source only when parameters and version are unchanged
   expect(screen.getByText("Parameters (2) — unchanged from old-uuid")).toBeInTheDocument();
   view.rerender(<WorkflowSubmitToast {...props} params={{ ...params, diameter: 13 }} metadata={metadata} historyRun={historyRun} />);
   expect(screen.queryByText(/unchanged from old-uuid/)).not.toBeInTheDocument();
+});
+
+
+const renderProvider = () => {
+  const seen = {};
+  const Probe = () => {
+    seen.ctx = useAppContext();
+    return null;
+  };
+  render(<AppProvider><Probe /></AppProvider>);
+  return seen;
+};
+
+test("a script details request does not set the page-wide loading or error state", async () => {
+  fetchScriptData.mockReturnValue(new Promise(() => {}));
+  const seen = renderProvider();
+  await act(async () => {
+    seen.ctx.fetchScriptDetails(1, "Script");
+  });
+  // A Save (or anything else) is not held back or marked by the open request.
+  expect(seen.ctx.apiLoading).toBe(false);
+  expect(seen.ctx.apiError).toBeNull();
+});
+
+test("no script processor: fetchScriptDetails answers no_processor and stops asking until Retry", async () => {
+  fetchScriptData.mockReset();
+  fetchScriptData.mockResolvedValue({
+    script_menu: [{ id: 1, name: "Script" }],
+    processor_available: false,
+  });
+  const seen = renderProvider();
+  let result;
+  await act(async () => {
+    result = await seen.ctx.fetchScriptDetails(1, "Script");
+  });
+  expect(result).toBe("no_processor");
+  expect(seen.ctx.scriptProcessor.available).toBe(false);
+  await act(async () => {
+    result = await seen.ctx.fetchScriptDetails(2, "Other");
+  });
+  expect(result).toBe("no_processor");
+  expect(fetchScriptData).toHaveBeenCalledTimes(1);
+  act(() => seen.ctx.retryScriptProcessor());
+  expect(seen.ctx.scriptProcessor).toEqual({ available: true, attempt: 1 });
+  fetchScriptData.mockResolvedValue({
+    script_menu: [{ id: 2, name: "Other" }],
+    processor_available: true,
+  });
+  await act(async () => {
+    result = await seen.ctx.fetchScriptDetails(2, "Other");
+  });
+  expect(result).toBe("ok");
+});
+
+test("a failed script details request resolves to error without touching the page state", async () => {
+  fetchScriptData.mockReset();
+  fetchScriptData.mockRejectedValue(new Error("Request failed with status code 400"));
+  const spy = jest.spyOn(console, "error").mockImplementation(() => {});
+  const seen = renderProvider();
+  let result;
+  await act(async () => {
+    result = await seen.ctx.fetchScriptDetails(1, "Script");
+  });
+  spy.mockRestore();
+  expect(result).toBe("error");
+  expect(seen.ctx.apiError).toBeNull();
 });

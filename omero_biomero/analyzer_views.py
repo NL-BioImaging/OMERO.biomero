@@ -846,13 +846,62 @@ def get_workflow_metadata(request, conn=None, **kwargs):
         return JsonResponse({"error": str(e)}, status=500)
 
 
+# One request reads at most this many scripts; the page asks for one at a time.
+MAX_SCRIPT_IDS_PER_REQUEST = 25
+
+# Script details change only when the script file does, so they are kept per
+# script ID and file hash. Plain `getParams` runs the script on the processor
+# for every call (the BIOMERO scripts are dynamic), which a page load cannot
+# afford repeatedly.
+SCRIPT_DETAILS_TTL = 24 * 3600
+
+
+def _script_name_only(script_id, script):
+    """The entry for a script whose details are not read."""
+    return {
+        "id": script_id,
+        "name": script.name.replace("_", " "),
+        "description": "No description available",
+        "authors": "Unknown",
+        "version": "Unknown",
+    }
+
+
+def _script_details(script_id, params):
+    return {
+        "id": script_id,
+        "name": params.name.replace("_", " "),
+        "description": unwrap(params.description)
+        or "No description available",
+        "authors": ", ".join(params.authors) if params.authors else "Unknown",
+        "version": params.version or "Unknown",
+    }
+
+
 @login_required()
+@require_http_methods(["GET"])
 def get_workflows(request, conn=None, **kwargs):
+    """GET /api/analyzer/scripts/?script_ids=1,2 -> name, description,
+    authors and version of each script.
+
+    One ``getParams`` attempt per script, and none after the script
+    processor reported it is unavailable: the answer then holds the names
+    only and ``processor_available: false`` (the page shows one notice and
+    stops asking). Read details are kept in the descriptor cache per script ID
+    and file hash.
+    """
     script_ids = request.GET.get("script_ids", "").split(",")
     script_ids = [int(id) for id in script_ids if id.isdigit()]
+    if len(script_ids) > MAX_SCRIPT_IDS_PER_REQUEST:
+        return JsonResponse(
+            {"error": f"At most {MAX_SCRIPT_IDS_PER_REQUEST} scripts per request."},
+            status=400,
+        )
 
     script_menu_data = []
     error_logs = []
+    processor_available = True
+    cache = _descriptor_cache()
 
     scriptService = conn.getScriptService()
 
@@ -862,70 +911,69 @@ def get_workflows(request, conn=None, **kwargs):
             if script is None:
                 error_logs.append(f"Script {script_id} not found")
                 continue
+            if not processor_available:
+                script_menu_data.append(_script_name_only(script_id, script))
+                continue
 
-            # Try to get script parameters with retry logic
-            params = None
-            for attempt in range(3):  # Try up to 3 times
-                try:
-                    params = scriptService.getParams(script_id)
-                    if params is not None:
-                        break  # Success, exit retry loop
-                except Exception as e:
-                    error_msg = str(e)
-                    if attempt == 2:  # Last attempt
-                        # Check if this is a SLURM connection error
-                        if "Can't find params" in error_msg:
-                            logger.warning(f"Script {script_id} ({script.name}) requires SLURM cluster connection which is unavailable")
-                            # Create informative fallback data for SLURM scripts
-                            params = type('MockParams', (), {
-                                'name': script.name.replace('_', ' '),
-                                'description': 'SLURM cluster connection required but unavailable. Please ensure the SLURM cluster is running and accessible.',
-                                'authors': ['BIOMERO'],
-                                'version': 'Unknown (SLURM offline)'
-                            })()
-                        else:
-                            logger.error(f"Failed to get params for script {script_id} ({script.name}) after 3 attempts: {error_msg}")
-                    else:
-                        logger.warning(f"Attempt {attempt + 1} failed for script {script_id}: {error_msg}, retrying...")
-                        # Brief pause before retry
-                        import time
-                        time.sleep(0.1)
+            try:
+                file_hash = script.getHash()
+            except Exception:
+                file_hash = None  # not cacheable without the file hash
+            cache_key = (
+                f"script_details:{script_id}:{file_hash}" if file_hash else None
+            )
+            cached = cache.get(cache_key) if cache_key else None
+            if cached is not None:
+                script_menu_data.append(cached)
+                continue
+
+            try:
+                params = scriptService.getParams(script_id)
+            except omero.NoProcessorAvailable:
+                logger.warning(
+                    "No script processor available; script details are not read"
+                )
+                processor_available = False
+                script_menu_data.append(_script_name_only(script_id, script))
+                continue
+            except Exception as e:
+                if "Can't find params" in str(e):
+                    logger.warning(
+                        f"Script {script_id} ({script.name}) requires SLURM cluster connection which is unavailable"
+                    )
+                    # Informative fallback data for SLURM scripts (not cached)
+                    params = type('MockParams', (), {
+                        'name': script.name.replace('_', ' '),
+                        'description': 'SLURM cluster connection required but unavailable. Please ensure the SLURM cluster is running and accessible.',
+                        'authors': ['BIOMERO'],
+                        'version': 'Unknown (SLURM offline)'
+                    })()
+                    script_menu_data.append(_script_details(script_id, params))
+                    continue
+                logger.exception(
+                    f"Failed to get params for script {script_id} ({script.name})"
+                )
+                script_menu_data.append(_script_name_only(script_id, script))
+                continue
 
             if params is None:
-                script_data = {
-                    "id": script_id,
-                    "name": script.name.replace("_", " "),
-                    "description": "No description available",
-                    "authors": "Unknown",
-                    "version": "Unknown",
-                }
-            else:
-                logger.info(f"Fetched params for script {script_id}: {params}")
-                script_data = {
-                    "id": script_id,
-                    "name": params.name.replace("_", " "),
-                    "description": unwrap(params.description)
-                    or "No description available",
-                    "authors": (
-                        ", ".join(params.authors)
-                        if params.authors
-                        else "Unknown"
-                    ),
-                    "version": params.version or "Unknown",
-                }
-
+                script_menu_data.append(_script_name_only(script_id, script))
+                continue
+            logger.info(f"Fetched params for script {script_id}: {params}")
+            script_data = _script_details(script_id, params)
+            if cache_key:
+                cache.set(cache_key, script_data, SCRIPT_DETAILS_TTL)
             script_menu_data.append(script_data)
-        except Exception as ex:
-            error_message = (
-                f"Error fetching script details for script {script_id}:"
-                f" {str(ex)}"
+        except Exception:
+            logger.exception(f"Error fetching script details for script {script_id}")
+            error_logs.append(
+                f"Script {script_id} could not be read. Contact your administrator if this repeats."
             )
-            logger.error(error_message)
-            error_logs.append(error_message)
 
     return JsonResponse({
         "script_menu": script_menu_data,
         "error_logs": error_logs,
+        "processor_available": processor_available,
     })
 
 

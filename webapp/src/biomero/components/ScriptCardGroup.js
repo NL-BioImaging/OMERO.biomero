@@ -3,7 +3,8 @@ import { CardList, Section, SectionCard } from "@blueprintjs/core";
 import ScriptCard from "./ScriptCard";
 import "@blueprintjs/core/lib/css/blueprint.css";
 
-const ScriptCardGroup = ({ folder, folderId, isOpen, onToggle }) => {
+// `tabActive`: the tab of this group is the selected one.
+const ScriptCardGroup = ({ folder, folderId, isOpen, tabActive = true, onToggle }) => {
   const handleToggle = () => {
     onToggle(folderId);
   };
@@ -29,7 +30,11 @@ const ScriptCardGroup = ({ folder, folderId, isOpen, onToggle }) => {
       >
         <CardList bordered={false}>
           {folder.ul.map((script) => (
-            <ScriptCard key={script.id} script={script} />
+            <ScriptCard
+              key={script.id}
+              script={script}
+              active={tabActive && isOpen}
+            />
           ))}
         </CardList>
       </SectionCard>

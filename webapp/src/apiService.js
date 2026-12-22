@@ -191,9 +191,11 @@ export const fetchConfig = async () => {
   return apiRequest(urls.api_config, "GET", null, { params: { _: new Date().getTime() } });
 };
 
-export const fetchSlurmStatus = async () => {
+// `refresh` asks for a new cluster check (the server limits how often one runs).
+export const fetchSlurmStatus = async (refresh = false) => {
   const { urls } = getDjangoConstants();
-  return apiRequest(urls.api_slurm_status, "GET");
+  return apiRequest(urls.api_slurm_status, "GET", null,
+    refresh ? { params: { refresh: 1 } } : {});
 };
 
 /**

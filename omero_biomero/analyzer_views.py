@@ -20,6 +20,7 @@ from omero.rtypes import unwrap, rbool, wrap, rlong, rlist
 import omero.model
 
 from biomero.detached import detached_mode_enabled
+from . import cluster_status
 from .config_validation import (
     MAX_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS, UI_ALLOW_DANGEROUS_JOBS,
     UI_DESCRIPTOR_LOOKUP_TIMEOUT, UI_MAX_BATCH_JOBS, valid_repository,
@@ -352,6 +353,13 @@ def run_workflow_script(request, conn=None, **kwargs):
 
         # Connect to OMERO Script Service
         svc = conn.getScriptService()
+
+        # No start while the stored check says the cluster is unreachable.
+        refusal = cluster_status.refuse_start_message(svc)
+        if refusal:
+            logger.info(
+                f"Refused a start of {workflow_name}: cluster unreachable")
+            return JsonResponse({"error": refusal}, status=503)
 
         # Find the workflow script by name
         scripts = svc.getScripts()
@@ -1101,6 +1109,17 @@ def get_slurm_status(request, conn=None, **kwargs):
         # Find the script by name (same approach as run_workflow_script)
         scripts = scriptService.getScripts()
         roi_capability = get_roi_script_capability(scriptService, scripts)
+        # The stored check answers without waiting for the cluster; a worker
+        # without the check script gets the older check below.
+        stored = cluster_status.stored_status(
+            scriptService, scripts,
+            refresh=request.GET.get("refresh") in ("1", "true")
+            if hasattr(request, "GET") else False)
+        if stored is not None:
+            stored.setdefault(
+                "last_checked", datetime.datetime.now().isoformat())
+            stored["capabilities"] = {"roi_postprocessing": roi_capability}
+            return JsonResponse(stored)
         script = None
         for s in scripts:
             if unwrap(s.getName()) == script_name:
@@ -1200,7 +1219,8 @@ def get_slurm_status(request, conn=None, **kwargs):
         else:
             status = {
                 "status": "unknown",
-                "message": f"SLURM status check failed: {error_msg}",
+                # Members see no raw exception text (OMERO.biomero#142)
+                "message": "SLURM status check failed; see the server log",
                 "last_checked": datetime.datetime.now().isoformat(),
                 "icon": "warning-sign",
                 "intent": "warning",

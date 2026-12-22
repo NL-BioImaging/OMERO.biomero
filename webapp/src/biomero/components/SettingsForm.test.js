@@ -475,3 +475,40 @@ test('loads, resets, renames and deletes the v3 workflow selection', async () =>
     expect.objectContaining({ UI: expect.objectContaining({ zarr_v3_workflows: '[]' }) }),
     expect.anything()));
 });
+
+test('cluster check settings show their defaults, save custom values and name their overrides', async () => {
+  renderShallower(false);
+  const timeout = await screen.findByLabelText('Cluster check timeout (seconds)');
+  const interval = screen.getByLabelText('Cluster check interval (seconds)');
+  expect(timeout).toHaveValue('10');
+  expect(interval).toHaveValue('60');
+  fireEvent.change(timeout, { target: { value: '20' } });
+  fireEvent.change(interval, { target: { value: '120' } });
+  fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }));
+  await waitFor(() => expect(useAppContext().saveConfigData).toHaveBeenCalledWith(
+    expect.objectContaining({ SLURM: expect.objectContaining({
+      cluster_check_timeout: '20', cluster_check_interval: '120' }) }),
+    expect.any(Array)));
+  expect(screen.getByText('BIOMERO_CLUSTER_CHECK_TIMEOUT')).toBeInTheDocument();
+  expect(screen.getByText('BIOMERO_CLUSTER_CHECK_INTERVAL')).toBeInTheDocument();
+});
+
+test('unchanged cluster check defaults are not saved', async () => {
+  renderShallower(false);
+  expect(await screen.findByLabelText('Cluster check timeout (seconds)')).toHaveValue('10');
+  fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }));
+  await waitFor(() => expect(useAppContext().saveConfigData).toHaveBeenCalled());
+  expect(useAppContext().saveConfigData.mock.calls[0][0].SLURM).not.toHaveProperty('cluster_check_timeout');
+  expect(useAppContext().saveConfigData.mock.calls[0][0].SLURM).not.toHaveProperty('cluster_check_interval');
+});
+
+test.each([
+  ['Cluster check timeout (seconds)', '0'], ['Cluster check timeout (seconds)', '301'],
+  ['Cluster check timeout (seconds)', 'abc'], ['Cluster check interval (seconds)', '4'],
+  ['Cluster check interval (seconds)', '3601'], ['Cluster check interval (seconds)', '1.5'],
+])('invalid %s value %s prevents saving', async (label, value) => {
+  renderShallower(false);
+  fireEvent.change(await screen.findByLabelText(label), { target: { value } });
+  expect(screen.getByRole('button', { name: /Save Settings/i })).toBeDisabled();
+  expect(screen.getAllByRole('alert').length).toBeGreaterThan(0);
+});

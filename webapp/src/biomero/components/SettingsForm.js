@@ -27,6 +27,24 @@ import { checkModelVersions, clearGitHubCache, slugify, fetchWorkflowMetadata } 
 import { getDeletedConfigOptions, validateWorkflowRows } from "../configAdmin";
 
 const DEFAULT_SSH_RECOVERY_TIMEOUT = "900";
+// biomero's cluster check (the Slurm status of the Run tab): option, default,
+// range in seconds. The same ranges are enforced on save by the server.
+const CLUSTER_CHECK_FIELDS = [
+  {
+    option: "cluster_check_timeout", label: "Cluster check timeout (seconds)",
+    fallback: "10", min: 1, max: 300, env: "BIOMERO_CLUSTER_CHECK_TIMEOUT",
+    help: "How long a check of the Slurm cluster may wait before it reports the cluster offline.",
+  },
+  {
+    option: "cluster_check_interval", label: "Cluster check interval (seconds)",
+    fallback: "60", min: 5, max: 3600, env: "BIOMERO_CLUSTER_CHECK_INTERVAL",
+    help: "How old the stored cluster check may be before the next page load makes a new one. All users share one check. Saving Slurm or workflow settings starts a new check at once.",
+  },
+];
+const invalidClusterCheckValue = (value, { min, max }) => {
+  const text = String(value ?? "").trim();
+  return text !== "" && (!/^[0-9]+$/.test(text) || Number(text) < min || Number(text) > max);
+};
 
 /** Inline Tag showing an environment variable name. */
 const EnvVarTag = ({ name }) => (
@@ -155,13 +173,15 @@ const SettingsForm = () => {
   const workers = String(settingsForm?.SLURM?.remote_shallower_workers ?? "").trim();
   const recoveryWindow = String(settingsForm?.SLURM?.ssh_recovery_timeout ?? DEFAULT_SSH_RECOVERY_TIMEOUT).trim();
   const invalidRecoveryWindow = recoveryWindow !== "" && !/^[0-9]+$/.test(recoveryWindow);
+  const invalidClusterCheck = CLUSTER_CHECK_FIELDS.filter(
+    field => invalidClusterCheckValue(settingsForm?.SLURM?.[field.option], field));
   const invalidShallowWorkers = state.ui?.shallow_zarr_enabled && remoteShallowEnabled &&
     workers !== "" && (!/^\d+$/.test(workers) || Number(workers) < 1);
   const invalidZarrVersions = (settingsForm?.WORKFLOWS || []).filter((model, index) =>
     model.useZarrV3 && !getWorkflowInputRequirements(model, descriptorMetadata[index]).requiresZarr);
 
   const hasValidationErrors = () => {
-    return Object.keys(validateWorkflowRows(settingsForm?.WORKFLOWS)).length > 0 || invalidRecoveryWindow || invalidShallowWorkers || invalidZarrVersions.length > 0 || getMaxBatchJobsError() !== null || getDescriptorTimeoutError() !== null || Object.keys(errors).length > 0 || Object.keys(modelErrors).length > 0;
+    return Object.keys(validateWorkflowRows(settingsForm?.WORKFLOWS)).length > 0 || invalidRecoveryWindow || invalidClusterCheck.length > 0 || invalidShallowWorkers || invalidZarrVersions.length > 0 || getMaxBatchJobsError() !== null || getDescriptorTimeoutError() !== null || Object.keys(errors).length > 0 || Object.keys(modelErrors).length > 0;
   };
 
   const validateModelFields = (models, scriptRepo, slurm) => {
@@ -957,6 +977,24 @@ const SettingsForm = () => {
           </>,
           invalidRecoveryWindow ? "danger" : ""
         )}
+        {CLUSTER_CHECK_FIELDS.map(field => {
+          const invalid = invalidClusterCheck.includes(field);
+          return <React.Fragment key={field.option}>{renderEditableField(
+            <span>{field.label} <RuntimeIcon /></span>,
+            `SLURM.${field.option}`,
+            settingsForm?.SLURM?.[field.option] ?? field.fallback,
+            field.fallback,
+            <>
+              {field.help} Default {field.fallback} seconds; leave blank to use the default.
+              Applies to the next check after saving; no Slurm Init needed.
+              {invalid && <span role="alert" className="block text-red-600">
+                Enter a whole number of seconds from {field.min} to {field.max}, or leave blank for the default.
+              </span>}
+              <EnvVarNote vars={[field.env]} />
+            </>,
+            invalid ? "danger" : ""
+          )}</React.Fragment>;
+        })}
       </CollapsibleSection>
       <CollapsibleSection documentation={ADMIN_HELP.slurm} title={<span className="inline-flex items-center gap-1">Slurm Settings <RuntimeIcon /> <SlurmInitIcon /></span>}>
         <div className="bp5-form-group">

@@ -10,6 +10,7 @@ from configupdater import ConfigUpdater, Comment
 from django.http import JsonResponse, HttpResponseBadRequest
 from django.views.decorators.http import require_http_methods
 from omeroweb.webclient.decorators import login_required
+from . import cluster_status
 from .analyzer_views import invalidate_workflow_config
 from .settings import CONFIG_FILE_PATH
 from .config_validation import (
@@ -412,6 +413,11 @@ def admin_config(request, conn=None, **kwargs):
                 stream.write(candidate)
             # The analyzer views keep the parsed workflows; read them again.
             invalidate_workflow_config()
+            if any(section in ("SLURM", "MODELS", "WORKFLOWS")
+                   for section in list(ini_config_updates) + [
+                       item["section"] for item in ini_deletions]):
+                # A change event: the next status read checks the cluster again
+                cluster_status.mark_stale()
             logger.info(f"Configuration saved successfully to {config_path}")
 
             return JsonResponse(

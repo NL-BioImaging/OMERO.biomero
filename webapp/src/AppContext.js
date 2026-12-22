@@ -20,7 +20,7 @@ import {
   fetchSlurmStatus,
 } from "./apiService";
 import { getDjangoConstants } from "./constants";
-import { transformStructure, extractGroups } from "./utils";
+import { transformStructure, extractGroups, mapWithLimit } from "./utils";
 import { historyParametersUnchanged } from "./biomero/runHistory";
 import {
   CONTAINER_IMAGES_COMPLETE,
@@ -43,6 +43,10 @@ const INFRA_PARAMS = new Set([
 ]);
 
 const MAX_INPUT_IDS_SHOWN = 20;
+
+// Workflow descriptors loaded at once: the browser opens six connections per
+// host and OMERO.web runs five workers by default; the rest stay free.
+const WORKFLOW_METADATA_CONCURRENCY = 3;
 
 
 export const WorkflowSubmitToast = ({
@@ -468,8 +472,12 @@ export const AppProvider = ({ children }) => {
       const workflows = response?.workflows || [];
 
       // Fetch metadata for each workflow (includes githubUrl)
-      const metadata = await Promise.all(
-        workflows.map((workflow) => fetchWorkflowMetadata(workflow))
+      // A few at a time, so the page the user opens next is not queued
+      // behind all of them.
+      const metadata = await mapWithLimit(
+        workflows,
+        WORKFLOW_METADATA_CONCURRENCY,
+        (workflow) => fetchWorkflowMetadata(workflow)
       );
 
       // Prepare the metadata including GitHub URL per workflow

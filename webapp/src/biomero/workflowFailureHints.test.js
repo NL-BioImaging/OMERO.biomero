@@ -24,3 +24,21 @@ test("the Slurm job log is mentioned only when one is linked", () => {
   expect(workflowFailureHint("RUNNING").next).not.toMatch(/Slurm job log/);
   expect(workflowFailureHint("RUNNING", true).next).toMatch(/Slurm job log/);
 });
+
+test("a run with no image results and no other output says so", () => {
+  const hint = workflowFailureHint("RETRIEVING", false, "no_image_results");
+  expect(hint.summary).toMatch(/produced no images/);
+  expect(hint.next).toMatch(/Measurement Tables/);
+  expect(hint.next).not.toMatch(/administrator|still on the cluster/);
+});
+
+test("no or an unknown reason keeps the phase hint", () => {
+  expect(workflowFailureHint("RETRIEVING", false, null).summary).toMatch(/still on the cluster/);
+  expect(workflowFailureHint("RETRIEVING", false, "something_new").summary).toMatch(/still on the cluster/);
+  expect(workflowFailureHint("RETRIEVING").summary).toMatch(/still on the cluster/);
+});
+
+test("the generic hint sends the workflow ID, not details below", () => {
+  expect(GENERIC_WORKFLOW_HINT.next).toMatch(/send the workflow ID to your administrator/);
+  expect(GENERIC_WORKFLOW_HINT.next).not.toMatch(/details below/);
+});

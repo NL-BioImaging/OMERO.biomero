@@ -26,13 +26,26 @@ const BY_PHASE = {
   POSTPROCESSING: RESULTS_NOT_BROUGHT_BACK,
 };
 
-export const GENERIC_WORKFLOW_HINT = {
-  summary: "The workflow did not complete.",
-  next: "Use Reuse settings to try again. If it fails again, send the workflow ID and the details below to your administrator.",
+// What the run recorded can say more than the phase. The server matches the recorded text and sends a
+// reason code (`failure_reason` of the run detail), so the page never needs the text itself.
+const BY_REASON = {
+  no_image_results: {
+    summary: "This workflow produced no images, and images were the only output you asked for.",
+    next: "Use Reuse settings, switch on Measurement Tables or Individual file annotations in the output step, and run it again. Nothing was added to OMERO.",
+  },
 };
 
-/** The hint for the phase a run failed in; a generic one when the phase is unknown. */
-export const workflowFailureHint = (failedPhase, hasLogs = false) => {
+export const GENERIC_WORKFLOW_HINT = {
+  summary: "The workflow did not complete.",
+  next: "Use Reuse settings to try again. If it fails again, send the workflow ID to your administrator.",
+};
+
+/**
+ * The hint for a failed run: the one for the reason code the server derived from the recorded error text,
+ * else the one for the phase it failed in, else a generic one.
+ */
+export const workflowFailureHint = (failedPhase, hasLogs = false, reason = null) => {
+  if (BY_REASON[reason]) return BY_REASON[reason];
   const hint = BY_PHASE[failedPhase] || GENERIC_WORKFLOW_HINT;
   // Point to the Slurm job log only when one is linked in the details.
   return hint === ANALYSIS_FAILED && hasLogs ? { ...hint, next: hint.next + SLURM_LOG_TIP } : hint;

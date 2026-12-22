@@ -9,7 +9,7 @@ import FailureSummary from "../../shared/components/FailureSummary";
 import { objectUrl, startedLabel, workflowSearchUrl } from "../../shared/historyFormat";
 import usePolling from "../../shared/usePolling";
 import { importFailureHint } from "../importFailureHints";
-import { ImportStageTag, isFinalStage } from "./ImportStageTag";
+import { ImportStageTag, isFailedStage, isFinalStage } from "./ImportStageTag";
 
 const ORIGIN_LABELS = { import: "Import tab", upload: "Upload tab", workflow: "Workflow results" };
 
@@ -47,7 +47,7 @@ export default function ImportDetail({ uuid }) {
         <dt className="bp5-text-muted whitespace-nowrap">User and group</dt><dd className="m-0">{detail.user_name} in {detail.group_name}</dd>
         {detail.preprocessing && <><dt className="bp5-text-muted">Preprocessing</dt><dd className="m-0 break-all">{detail.preprocessing}</dd></>}
       </dl>
-      {detail.failure && <FailureSummary hint={importFailureHint(detail.failure)} details={detail.failure} />}
+      {isFailedStage(detail.stage) && <FailureSummary hint={importFailureHint(detail.failure_reason)} details={detail.failure || undefined} />}
       <section aria-label="Stages">
         <H6 className="m-0 mb-1">Stages</H6>
         <ol className="list-none p-0 m-0 mt-1 flex flex-col gap-1">

@@ -128,7 +128,7 @@ test("a finished run opens with its phases, steps and Slurm job, and its setting
   expect(onReuse).toHaveBeenCalledWith(ID);
 });
 
-test("a failed run explains what went wrong, folds the raw error and offers to reuse the settings", async () => {
+test("a failed run explains what went wrong, folds the raw error (sent to administrators) and offers to reuse the settings", async () => {
   fetchWorkflowHistory.mockResolvedValue(page([run({ status: "FAILED" })]));
   fetchWorkflowHistoryDetail.mockResolvedValue(detail({
     status: "FAILED", phase: "RUNNING", failed_phase: "RUNNING", error: "Exit code 1",
@@ -146,6 +146,56 @@ test("a failed run explains what went wrong, folds the raw error and offers to r
   expect(screen.getByText(/CUDA out of memory/, { selector: "pre" })).toBeVisible();
   userEvent.click(screen.getByRole("button", { name: "Reuse settings" }));
   expect(onReuse).toHaveBeenCalledWith(ID);
+});
+
+test("a run that produced no images explains how to get an output, keeps the raw text and offers to reuse the settings", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run({ status: "FAILED" })]));
+  fetchWorkflowHistoryDetail.mockResolvedValue(detail({
+    status: "FAILED", phase: "RETRIEVING", failed_phase: "RETRIEVING", failure_reason: "no_image_results",
+    steps: [{ task_id: "t1", name: "SLURM_Import_Results.py", version: null, status: "FAILED", started: "2026-12-01T10:00:00Z",
+      ended: "2026-12-01T10:04:00Z", jobs: [],
+      error: "Import failed: No image results found to import and no other output was requested; results preserved" }],
+  }));
+  const onReuse = jest.fn();
+  render(<WorkflowStatus active isAdmin={false} onReuse={onReuse} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+  await settle();
+  expect(screen.getByText(/produced no images, and images were the only output you asked for/)).toBeInTheDocument();
+  expect(screen.getByText(/Measurement Tables or Individual file annotations/)).toBeInTheDocument();
+  expect(screen.queryByText(/could not be brought back/)).not.toBeInTheDocument();
+  userEvent.click(screen.getByRole("button", { name: "Details" }));
+  expect(screen.getByText(/No image results found to import/, { selector: "pre" })).toBeVisible();
+  userEvent.click(screen.getByRole("button", { name: "Reuse settings" }));
+  expect(onReuse).toHaveBeenCalledWith(ID);
+});
+
+test("a member gets the summary and no Details when the server sent no recorded text", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run({ status: "FAILED" })]));
+  fetchWorkflowHistoryDetail.mockResolvedValue(detail({
+    status: "FAILED", phase: "RETRIEVING", failed_phase: "RETRIEVING", error: null, failure_reason: "no_image_results", notes: [],
+    steps: [{ task_id: "t1", name: "SLURM_Import_Results.py", version: null, status: "FAILED", started: "2026-12-01T10:00:00Z",
+      ended: "2026-12-01T10:04:00Z", jobs: [], error: null }],
+  }));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+  await settle();
+  expect(screen.getByText(/produced no images/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Reuse settings" })).toBeInTheDocument();
+});
+
+test("a failed run without a reason code tells the member to send the workflow ID to the administrator", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run({ status: "FAILED" })]));
+  fetchWorkflowHistoryDetail.mockResolvedValue(detail({ status: "FAILED", failed_phase: null, error: null, failure_reason: null, notes: [] }));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+  await settle();
+  expect(screen.getByText("The workflow did not complete.")).toBeInTheDocument();
+  expect(screen.getByText(/send the workflow ID to your administrator/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
 });
 
 test("a job without a state shows a dash instead of an empty tag", async () => {
@@ -332,13 +382,16 @@ describe("aborting a run", () => {
     expect(screen.getByRole("button", { name: "Reuse settings" })).toBeInTheDocument();
   });
 
-  describe("outcome note of a cancelled run", () => {
+  describe("outcome notes of a cancelled run", () => {
+    // The server finds the allow-listed sentences in the recorded text and sends them as `notes`
+    // (Python tests cover the matching); the page prints what it is sent, and never the recorded text.
     const ENDED = "Slurm job 4242 had already ended (COMPLETED); its results were not imported.";
-    const open = async error => {
+    const STOPPED = "The import of the results was stopped; results already imported or queued for import stay in OMERO.";
+    const open = async (notes, error = null) => {
       fetchWorkflowHistory.mockResolvedValue(page([run({ status: "CANCELLED" })]));
       fetchWorkflowHistoryDetail.mockResolvedValue(detail({
         status: "CANCELLED", phase: null, failed_phase: "RUNNING", cancel_requested: true, can_cancel: false,
-        cancel_requested_by_name: "Alice Owner", cancel_reason: "wrong diameter", error, steps: [] }));
+        cancel_requested_by_name: "Alice Owner", cancel_reason: "wrong diameter", error, notes, steps: [] }));
       render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
       await settle();
       userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
@@ -346,49 +399,26 @@ describe("aborting a run", () => {
     };
 
     test("shows why the step is done while the run is cancelled, next to who asked and why", async () => {
-      await open(`Cancelled by Alice Owner: wrong diameter. ${ENDED}`);
+      await open([ENDED]);
       expect(screen.getByText(/This run was cancelled\. Requested by Alice Owner\. Reason: wrong diameter/)).toBeInTheDocument();
       expect(screen.getByText(ENDED)).toBeInTheDocument();
     });
 
-    test("shows only the ended-job sentences, never the rest of the recorded error", async () => {
-      await open(`Cancelled by Alice Owner. ${ENDED} Slurm jobs [77] could not be cancelled; cancel them manually. `
-        + `Traceback (most recent call last): File "/opt/x.py" Slurm job 99 had already ended (FAILED); its results were not imported.`);
+    test("shows both sentences of a run aborted while its results were imported", async () => {
+      await open([ENDED, STOPPED]);
       expect(screen.getByText(ENDED)).toBeInTheDocument();
-      expect(screen.getByText(/Slurm job 99 had already ended \(FAILED\)/)).toBeInTheDocument();
-      expect(screen.queryByText(/Traceback/)).not.toBeInTheDocument();
-      expect(screen.queryByText(/cancel them manually/)).not.toBeInTheDocument();
-      expect(screen.queryByText(/Cancelled by Alice Owner\./)).not.toBeInTheDocument();
-    });
-
-    test("shows a repeated sentence once", async () => {
-      await open(`Cancelled by Alice Owner: ${ENDED} ${ENDED}`);
-      expect(screen.getAllByText(ENDED)).toHaveLength(1);
-    });
-
-    test("shows the import-stopped sentence of a run aborted while its results were imported", async () => {
-      const STOPPED = "The import of the results was stopped; results already imported or queued for import stay in OMERO.";
-      await open(`Cancelled by Alice Owner: wrong diameter. ${STOPPED} Traceback (most recent call last): boom`);
       expect(screen.getByText(STOPPED)).toBeInTheDocument();
-      expect(screen.queryByText(/Traceback|boom/)).not.toBeInTheDocument();
     });
 
-    test("shows a repeated import-stopped sentence once, and ignores an altered one", async () => {
-      const STOPPED = "The import of the results was stopped; results already imported or queued for import stay in OMERO.";
-      await open(`${STOPPED} ${STOPPED} The import of the results was stopped; see /home/user/x.log`);
-      expect(screen.getAllByText(STOPPED)).toHaveLength(1);
-      expect(screen.queryByText(/x\.log/)).not.toBeInTheDocument();
-    });
-
-    test("shows nothing extra when the error is only the cancel itself or a trace", async () => {
-      await open("Cancelled by Alice Owner: wrong diameter. Traceback (most recent call last): boom");
+    test("shows nothing extra without notes, and never the recorded error text", async () => {
+      await open([], "Cancelled by Alice Owner. Traceback (most recent call last): boom");
       expect(screen.getByText(/This run was cancelled\./)).toBeInTheDocument();
       expect(screen.queryByText(/Traceback|boom|already ended/)).not.toBeInTheDocument();
     });
 
-    test("ignores a free-text look-alike that is not the exact sentence", async () => {
-      await open("Slurm job abc had already ended (<b>x</b>); its results were not imported. See /home/user/slurm-4242.out");
-      expect(screen.queryByText(/already ended|slurm-4242/)).not.toBeInTheDocument();
+    test("an answer without notes does not break the banner", async () => {
+      await open(undefined);
+      expect(screen.getByText(/This run was cancelled\./)).toBeInTheDocument();
     });
   });
 

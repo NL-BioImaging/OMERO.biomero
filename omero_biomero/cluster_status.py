@@ -8,7 +8,6 @@ database may raise; callers fall back to the older check or do not block.
 """
 import datetime
 import logging
-import os
 import threading
 from contextlib import contextmanager
 
@@ -16,10 +15,11 @@ import biomero.constants as constants
 from biomero import SlurmClient
 from biomero.cluster_load import (
     FAILURE_AUTHENTICATION, FAILURE_UNREACHABLE)
-from biomero.constants import slurm_env
 from omero.rtypes import unwrap
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+
+from .workflow_history import tracking_db_url
 
 logger = logging.getLogger(__name__)
 
@@ -40,14 +40,6 @@ ANSWER_UNKNOWN = "unknown"
 
 _engine_lock = threading.Lock()
 _engines = {}
-
-
-def tracking_db_url():
-    """The tracking database URL, the same one the history pages use."""
-    configs = SlurmClient.load_config()
-    return (os.environ.get(slurm_env.SQLALCHEMY_URL)
-            or configs.get('ANALYTICS', 'sqlalchemy_url', fallback=None)
-            or os.environ.get('INGEST_TRACKING_DB_URL'))
 
 
 @contextmanager
@@ -115,6 +107,9 @@ def refuse_start_message(script_service=None):
     validates the cluster itself.
     """
     try:
+        if script_service is not None and find_script(
+                script_service.getScripts(), CLUSTER_STATUS_SCRIPT) is None:
+            return None  # nothing could ever refresh the answer
         from biomero.database import read_cluster_snapshot
         with snapshot_session() as session:
             snapshot = read_cluster_snapshot(session)
@@ -224,24 +219,27 @@ def stored_status(script_service, scripts, refresh=False):
                 return _stored_answer(snapshot)
             claimed_at = cluster_refresh_claimed_at(session)
         lost = claimed_at is not None and _age(claimed_at) > claim_ttl
-        if _claim_and_start(script_service, script):
+        started = _claim_and_start(script_service, script)
+        if started:
             logger.info("Started the cluster check script")
     except Exception:
         logger.warning("The stored cluster check is not usable; using the "
                        "older check", exc_info=True)
         return None
-    if snapshot is None:
-        if lost:
-            return _plain_answer(
-                ANSWER_UNKNOWN,
-                "The cluster check did not answer; try the refresh button",
-                "warning-sign", "warning")
-        return _plain_answer(ANSWER_CHECKING, "Checking the SLURM cluster...")
-    if snapshot.reachable and not refresh:
+    if snapshot is not None and snapshot.reachable and not refresh:
         # Stale-while-revalidate: the cards stay usable, the gate on the
         # server covers a cluster that went away since.
         return _stored_answer(snapshot)
-    return _plain_answer(ANSWER_CHECKING, "Checking the SLURM cluster...")
+    if lost and not started:
+        return _plain_answer(
+            ANSWER_UNKNOWN,
+            "The cluster check did not answer; try the refresh button",
+            "warning-sign", "warning")
+    # A lost claim that was taken over is a new check that is running.
+    answer = _plain_answer(ANSWER_CHECKING, "Checking the SLURM cluster...")
+    # Seconds a check may take; the browser waits at least this long.
+    answer["check_window"] = claim_ttl
+    return answer
 
 
 def _stored_answer(snapshot):

@@ -167,15 +167,17 @@ class StatusEndpointTests(ClusterStatusTestBase):
         self.assertEqual(self.status(conn)["status"], "online")
         self.assertEqual(svc.runScript.call_count, 1)
 
-    def test_an_unanswered_claim_becomes_unknown_and_a_new_check_starts(self):
+    def test_an_unanswered_claim_is_taken_over_by_one_new_check(self):
         long_ago = (datetime.datetime.now(datetime.timezone.utc)
                     - datetime.timedelta(seconds=10 + cluster_status.START_MARGIN + 5))
         with cluster_status.snapshot_session() as session:
             claim_cluster_snapshot_refresh(session, 60, 40, now=long_ago)
         conn, svc = _conn()
         data = self.status(conn)
-        self.assertEqual(data["status"], "unknown")
-        self.assertNotIn("Exception", data["message"])
+        self.assertEqual(data["status"], "checking")
+        self.assertEqual(data["check_window"], 10 + cluster_status.START_MARGIN)
+        self.assertEqual(svc.runScript.call_count, 1)
+        self.assertEqual(self.status(conn)["status"], "checking")
         self.assertEqual(svc.runScript.call_count, 1)
 
     def test_a_young_claim_is_still_checking_and_starts_nothing(self):
@@ -251,7 +253,8 @@ class StartGateTests(ClusterStatusTestBase):
     def start(self, conn):
         params = {"IDs": [1], "Data_Type": "Image"}
         request = SimpleNamespace(method="POST", body=json.dumps(
-            {"workflow_name": "wfA", "params": params}).encode())
+            {"workflow_name": "wfA", "params": params}).encode(),
+            session=type('S', (dict,), {'modified': False})())
         with patch("omero_biomero.analyzer_views.prepare_workflow_parameters",
                    lambda *a, **k: params):
             return _raw("run_workflow_script")(request, conn=conn)
@@ -299,7 +302,20 @@ class StartGateTests(ClusterStatusTestBase):
         proc = MagicMock()
         svc.runScript.return_value = proc
         response = self.start(conn)
-        self.assertNotEqual(response.status_code, 503)
+        self.assertEqual(response.status_code, 200)
+
+    def test_other_failures_and_a_worker_without_the_script_do_not_block(self):
+        self.store(_snapshot(False, FAILURE_OTHER))
+        conn, svc = _conn()
+        self.assertIsNone(cluster_status.refuse_start_message(svc))
+        self.store(_snapshot(False, FAILURE_UNREACHABLE))
+        conn, svc = _conn(scripts=("SLURM_Run_Workflow.py",))
+        self.assertIsNone(cluster_status.refuse_start_message(svc))
+        self.assertFalse(self.read(60).stale)
+
+    def test_admin_is_refused_too(self):
+        self.store(_snapshot(False, FAILURE_UNREACHABLE))
+        self.assertEqual(self.start(_conn(admin=True)[0]).status_code, 503)
 
 
 class MarkStaleTests(ClusterStatusTestBase):

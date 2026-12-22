@@ -25,6 +25,7 @@ const SlurmStatusIndicator = ({ onTabChange, onWorkflowError }) => {
   const requestRef = useRef(0);
   const pollTimerRef = useRef(null);
   const pollStartRef = useRef(null);
+  const pollLimitRef = useRef(POLL_LIMIT_MS);
 
   const stopPolling = () => {
     clearTimeout(pollTimerRef.current);
@@ -33,7 +34,7 @@ const SlurmStatusIndicator = ({ onTabChange, onWorkflowError }) => {
 
   const schedulePoll = () => {
     if (pollStartRef.current === null) pollStartRef.current = Date.now();
-    if (Date.now() - pollStartRef.current > POLL_LIMIT_MS) {
+    if (Date.now() - pollStartRef.current > pollLimitRef.current) {
       pollStartRef.current = null;
       setStatus({
         status: "unknown",
@@ -81,6 +82,9 @@ const SlurmStatusIndicator = ({ onTabChange, onWorkflowError }) => {
           intent: Intent.NONE,
           isLoading: true
         });
+        // A long configured check timeout widens the wait
+        pollLimitRef.current = Math.max(
+          POLL_LIMIT_MS, ((result.check_window || 0) + 30) * 1000);
         updateState({ slurmStatus: undefined, capabilities: result.capabilities || {} });
         schedulePoll();
         return;
@@ -132,6 +136,7 @@ const SlurmStatusIndicator = ({ onTabChange, onWorkflowError }) => {
     mountedRef.current = true;
     const resumeWhenVisible = () => {
       if (!document.hidden && pollStartRef.current !== null && pollTimerRef.current === null) {
+        pollStartRef.current = Date.now(); // time in a hidden tab does not count
         checkStatus(false, true);
       }
     };

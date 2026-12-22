@@ -102,3 +102,12 @@ test("an offline answer is passed on and not polled", async () => {
   await flush(10000);
   expect(fetchSlurmStatus).toHaveBeenCalledTimes(1);
 });
+
+test("a long check window widens the polling limit", async () => {
+  fetchSlurmStatus.mockResolvedValue({ ...checking, check_window: 330 });
+  render(<SlurmStatusIndicator />);
+  await flush();
+  for (let i = 0; i < 100; i += 1) await flush(2000); // 200 s
+  expect(slurmStatuses().pop()).toBeUndefined();
+  expect(fetchSlurmStatus.mock.calls.length).toBeGreaterThan(90);
+});

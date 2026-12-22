@@ -1143,7 +1143,7 @@ class AnalyzerViewsTests(TestCase):
         with patch("omero_biomero.analyzer_views._workflow_config") as no_config, \
                 patch("omero_biomero.analyzer_views._config_client") as no_client, \
                 patch("omero_biomero.analyzer_views.caches", patched):
-            resp = _raw("get_workflow_metadata")(request)
+            resp = _raw("get_workflow_metadata")(request, name="wfA")
         self.assertEqual(resp["X-Cache"], "HIT")
         no_config.assert_not_called()
         no_client.assert_not_called()
@@ -1665,3 +1665,25 @@ class FixedErrorTextTests(TestCase):
             conn, {"workflow_name": "wfA", "params": {"IDs": [1]}})
         self._assert_fixed(resp)
         self.assertEqual(resp["Content-Type"], "application/json")
+
+    def test_get_workflow_metadata(self):
+        from omero_biomero import analyzer_views as av
+
+        class Stub:
+            slurm_model_repos = {"wfA": "https://github.com/org/wfA/tree/v1.0.0"}
+            slurm_model_use_gpu = {}
+            inject_gpu_flag = False
+
+            def generic_descriptor_from_github(self, name):
+                raise RuntimeError(MARKER)
+
+        av._descriptor_cache().clear()
+        self.addCleanup(av._descriptor_cache().clear)
+        stub = Stub()
+        request = SimpleNamespace(
+            method="GET", GET={}, headers={})
+        with patch.object(av, "_workflow_config", return_value=stub), \
+                patch.object(av, "_config_client", return_value=stub), \
+                self.assertLogs("omero_biomero.analyzer_views", "ERROR"):
+            resp = _raw("get_workflow_metadata")(request, name="wfA")
+        self._assert_fixed(resp)

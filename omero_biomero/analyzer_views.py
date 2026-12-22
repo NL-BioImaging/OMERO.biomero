@@ -835,10 +835,10 @@ def get_workflow_metadata(request, conn=None, **kwargs):
             response = JsonResponse(stale)
             response["X-Cache"] = "STALE"
             return response
-        logger.error(
-            f"Error fetching metadata for workflow {workflow_name or repo_url}: {str(e)}"
-        )
-        return JsonResponse({"error": str(e)}, status=500)
+        return internal_error_response(
+            logger, f"Fetching metadata for workflow {workflow_name or repo_url}",
+            "The workflow description could not be loaded. Contact your administrator if this repeats.",
+            conn)
 
 
 # One request reads at most this many scripts; the page asks for one at a time.

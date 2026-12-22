@@ -221,7 +221,8 @@ class WorkflowDetailTests(SimpleTestCase):
             self.engine.dispose()
         self.addCleanup(close)
 
-    def record_run(self, user=1, group=2, status="FAILED", failure="results import failed", launcher_done=True):
+    def record_run(self, user=1, group=2, status="FAILED", failure="results import failed", launcher_done=True,
+                   slurm_job=77):
         run = WorkflowRun("Slurm Workflow", "", user, group)
         launcher = Task(run.id, "SLURM_Run_Workflow.py", "2.9", [15], {
             "workflows": ["segment"], "segment_Version": "v1", "Data_Type": "Image", "IDs": [15]})
@@ -229,7 +230,7 @@ class WorkflowDetailTests(SimpleTestCase):
         results = Task(run.id, "SLURM_Get_Results.py", "2.9", [15], {})
         for task in (launcher, analysis, results):
             run.add_task(task.id)
-        analysis.add_job_id(77)
+        analysis.add_job_id(slurm_job)
         if launcher_done:
             launcher.complete_task("launched")
         analysis.complete_task("done")
@@ -242,8 +243,8 @@ class WorkflowDetailTests(SimpleTestCase):
         self.insert(history.TaskExecution, task_id=analysis.id, task_name="segment", task_version="v1", user_id=user,
                     group_id=group, status="DONE", start_time=datetime.datetime(2026, 12, 2, 10, 5),
                     end_time=datetime.datetime(2026, 12, 2, 10, 45))
-        self.insert(history.JobView, slurm_job_id=77, user=user, group=group, task_id=analysis.id)
-        self.insert(history.JobProgressView, slurm_job_id=77, status="COMPLETED", progress="100%")
+        self.insert(history.JobView, slurm_job_id=slurm_job, user=user, group=group, task_id=analysis.id)
+        self.insert(history.JobProgressView, slurm_job_id=slurm_job, status="COMPLETED", progress="100%")
         return run
 
     def insert(self, projection, **values):
@@ -354,11 +355,43 @@ class WorkflowDetailTests(SimpleTestCase):
         self.assertEqual(analysis["jobs"], [{"slurm_job_id": 77, "state": "COMPLETED", "progress": "100%"}])
         self.assertTrue(analysis["started"].startswith("2026-12-02T10:05"))
         self.assertTrue(analysis["ended"].startswith("2026-12-02T10:45"))
-        self.assertEqual((results["status"], results["error"]), ("FAILED", "Could not read the results folder"))
+        self.assertEqual(results["status"], "FAILED")
         self.assertEqual(data["phases"], ["INITIALIZING", "TRANSFERRING", "CONVERTING", "RUNNING",
                                           "RETRIEVING", "POSTPROCESSING", "DONE"])
         self.assertEqual((data["status"], data["failed_phase"], data["phase"]), ("FAILED", "RETRIEVING", None))
-        self.assertEqual(data["error"], "results import failed")
+        # A member gets no recorded text; the administrator's view is tested below.
+        self.assertEqual((results["error"], data["error"], data["failure_reason"], data["notes"]), (None, None, None, []))
+
+    def test_recorded_text_is_for_administrators_and_every_viewer_gets_the_derived_code_and_notes(self):
+        ended = "Slurm job 4242 had already ended (COMPLETED); its results were not imported."
+        stopped = ("The import of the results was stopped; results already imported or queued for import "
+                   "stay in OMERO.")
+        marker = "/secret/cluster/path"
+        cases = {
+            "no images": ("RuntimeError('No image results found to import and no other output was requested')",
+                          "no_image_results", []),
+            "cancelled": (f"Cancelled by alice: because {marker}. {ended} {stopped}", None, [ended, stopped]),
+            "trace": (f"Traceback (most recent call last): File {marker}", None, []),
+            "success sentence": ("No image results found; nothing was imported", None, []),
+        }
+        for number, (name, (failure, reason, notes)) in enumerate(cases.items()):
+            run = self.record_run(failure=failure, slurm_job=100 + number)
+            for light in ("", "?light=1"):
+                for admin in (False, True):
+                    with self.subTest(case=name, light=bool(light), admin=admin), patch.object(
+                            history, "_inputs", return_value=[]), patch.object(history, "_outputs", return_value=([], False)):
+                        response = unwrapped(history.workflow_history_detail)(
+                            RequestFactory().get("/" + light), run.id, conn=session(admin=admin))
+                        body = response.content.decode()
+                        data = json.loads(body)
+                        self.assertEqual((data["failure_reason"], data["notes"]), (reason, notes))
+                        self.assertEqual(data["error"], failure if admin else None)
+                        failed_step = next(step for step in data["steps"] if step["status"] == "FAILED")
+                        self.assertEqual(failed_step["error"], "Could not read the results folder" if admin else None)
+                        if not admin:
+                            self.assertNotIn(marker, body)
+                            self.assertNotIn("Traceback", body)
+                            self.assertNotIn("Could not read the results folder", body)
 
     def test_running_run_reports_its_current_phase(self):
         run = self.record_run(status="JOB_RUNNING", failure=None)

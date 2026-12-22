@@ -128,10 +128,39 @@ test("only an administrator can switch to all users, and the page then shows who
   expect(screen.getByRole("columnheader", { name: /^Group/ })).toBeInTheDocument();
 });
 
-test("a failed import opens with a plain summary and keeps the raw text folded", async () => {
+test("a member gets the summary of a failed import and no Details when no recorded text came", async () => {
+  fetchImportHistory.mockResolvedValue(page([order({ stage: "Import Failed" })]));
+  fetchImportHistoryDetail.mockResolvedValue({
+    ...order({ stage: "Import Failed" }), failure: null, failure_reason: "preprocessing_failed",
+    stages: [{ stage: "Import Failed", timestamp: "2026-12-01T10:03:00Z" }], files: [], preprocessing: null,
+  });
+  render(<ImportMonitor active isAdmin={false} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of import 11111111/ }));
+  await settle();
+  expect(screen.getByText("The file could not be prepared for import.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
+});
+
+test("a failed import without a reason code shows the generic summary", async () => {
+  fetchImportHistory.mockResolvedValue(page([order({ stage: "Import Failed" })]));
+  fetchImportHistoryDetail.mockResolvedValue({
+    ...order({ stage: "Import Failed" }), failure: null, failure_reason: null,
+    stages: [{ stage: "Import Failed", timestamp: "2026-12-01T10:03:00Z" }], files: [], preprocessing: null,
+  });
+  render(<ImportMonitor active isAdmin={false} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of import 11111111/ }));
+  await settle();
+  expect(screen.getByText("The import did not complete.")).toBeInTheDocument();
+  expect(screen.getByText(/send the import ID to your administrator/)).toBeInTheDocument();
+});
+
+test("a failed import opens with a plain summary and keeps the raw text (sent to administrators) folded", async () => {
   fetchImportHistory.mockResolvedValue(page([order({ stage: "Import Failed" })]));
   fetchImportHistoryDetail.mockResolvedValue({
     ...order({ stage: "Import Failed" }), failure: "Preprocessing failed. See container logs for details.",
+    failure_reason: "preprocessing_failed",
     stages: [{ stage: "Import Pending", timestamp: "2026-12-01T10:00:00Z" }, { stage: "Import Failed", timestamp: "2026-12-01T10:03:00Z" }],
     files: [{ name: "a.tif", target: { type: "image", id: 501 } }, { name: "b.tif", target: null }], preprocessing: "converter:1",
   });

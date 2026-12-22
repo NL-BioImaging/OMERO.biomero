@@ -47,6 +47,38 @@ IMPORT_ANNOTATION_NAMESPACE = "biomero.import"
 IMPORT_ORDER_LOG_NAME = r"cli\.{uuid}(_\d+)?(_attempt\d+)?\.(logs|errs)"
 IMPORT_APP_LOG_NAME = "app.logs"
 
+# What a failed order recorded, by reason code, matched on the server: the recorded text is for administrators,
+# every viewer gets the code (the page has the plain-language wording). The first matching rule wins, so the
+# most specific texts come first.
+FAILURE_REASONS = (
+    ("stopped_after_registration", re.compile(r"interrupted after registration|do not reimport|post-registration", re.I)),
+    ("preprocessing_failed", re.compile(r"preprocessing failed", re.I)),
+    ("folder_not_importable", re.compile(r"order refused|allowed_import_roots|inside the import folders", re.I)),
+    ("file_unreadable", re.compile(
+        r"permission denied|no such file|file not found|cannot read|unreadable|corrupt|truncated|end of file|ioexception"
+        r"|invalid tiff file|not recognized as (a )?file or directory", re.I)),
+    ("not_allowed", re.compile(
+        r"(user|group|account)\b[^.]*not recognized|not a member|not allowed|security ?violation|cannot link|insufficient|may not", re.I)),
+    ("unsupported_format", re.compile(r"unknown (file )?format|unsupported|not supported|no reader|unrecognized format", re.I)),
+    ("connection_problem", re.compile(r"connection problem|connect|timed out|timeout|unavailable", re.I)),
+)
+
+
+def _failure_reason_text(description):
+    """The reason part of a recorded failure. The importer also records "Failed files: [...]" and paths;
+    file names say nothing about why an import failed ("my-connect.tif"), so only the reason text is matched."""
+    text = str(description or "")
+    text = re.sub(r"Failed files:.*$", " ", text, flags=re.I | re.S)
+    text = re.sub(r"\[[^\]]*\]", " ", text)
+    text = re.sub(r"([\"'])[^\"']*\1", " ", text)
+    return re.sub(r"\S*[\\/]\S*|\S+\.\w{1,6}\b", " ", text)
+
+
+def failure_reason(description):
+    """The reason code of a recorded failure text, or None when none is recognised."""
+    reason = _failure_reason_text(description)
+    return next((code for code, pattern in FAILURE_REASONS if pattern.search(reason)), None)
+
 
 def _tracking_engine():
     initialize_biomero_importer()
@@ -207,12 +239,15 @@ def import_history_detail(request, order_uuid, conn=None, **kwargs):
         latest = rows[-1]
         file_names = _json_list(latest["file_names"])
         targets = _file_targets(conn, latest["uuid"])
+        failed = latest["stage"] == STAGE_INGEST_FAILED
         summary = _order_summary({**latest, "first_timestamp": rows[0]["timestamp"]})
         summary.update({
             "stages": [{"stage": row["stage"], "timestamp": _utc_timestamp(row["timestamp"])} for row in rows],
             "files": [{"name": os.path.basename(str(name)) or str(name), "target": targets.get(_normalized_file_name(name))}
                       for name in file_names[:MAX_DETAIL_FILES]],
-            "failure": latest["description"] if latest["stage"] == STAGE_INGEST_FAILED else None,
+            # The recorded text is for administrators; every viewer gets the reason code derived from it.
+            "failure": latest["description"] if failed and conn.isAdmin() else None,
+            "failure_reason": failure_reason(latest["description"]) if failed else None,
             "preprocessing": _preprocessing_container(latest),
         })
         return JsonResponse(summary)

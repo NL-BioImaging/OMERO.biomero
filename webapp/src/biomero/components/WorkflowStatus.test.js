@@ -128,7 +128,7 @@ test("a finished run opens with its phases, steps and Slurm job, and its setting
   expect(onReuse).toHaveBeenCalledWith(ID);
 });
 
-test("a failed run explains what went wrong, folds the raw error and offers to reuse the settings", async () => {
+test("a failed run explains what went wrong, folds the raw error (sent to administrators) and offers to reuse the settings", async () => {
   fetchWorkflowHistory.mockResolvedValue(page([run({ status: "FAILED" })]));
   fetchWorkflowHistoryDetail.mockResolvedValue(detail({
     status: "FAILED", phase: "RUNNING", failed_phase: "RUNNING", error: "Exit code 1",
@@ -151,7 +151,7 @@ test("a failed run explains what went wrong, folds the raw error and offers to r
 test("a run that produced no images explains how to get an output, keeps the raw text and offers to reuse the settings", async () => {
   fetchWorkflowHistory.mockResolvedValue(page([run({ status: "FAILED" })]));
   fetchWorkflowHistoryDetail.mockResolvedValue(detail({
-    status: "FAILED", phase: "RETRIEVING", failed_phase: "RETRIEVING",
+    status: "FAILED", phase: "RETRIEVING", failed_phase: "RETRIEVING", failure_reason: "no_image_results",
     steps: [{ task_id: "t1", name: "SLURM_Import_Results.py", version: null, status: "FAILED", started: "2026-12-01T10:00:00Z",
       ended: "2026-12-01T10:04:00Z", jobs: [],
       error: "Import failed: No image results found to import and no other output was requested; results preserved" }],
@@ -168,6 +168,34 @@ test("a run that produced no images explains how to get an output, keeps the raw
   expect(screen.getByText(/No image results found to import/, { selector: "pre" })).toBeVisible();
   userEvent.click(screen.getByRole("button", { name: "Reuse settings" }));
   expect(onReuse).toHaveBeenCalledWith(ID);
+});
+
+test("a member gets the summary and no Details when the server sent no recorded text", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run({ status: "FAILED" })]));
+  fetchWorkflowHistoryDetail.mockResolvedValue(detail({
+    status: "FAILED", phase: "RETRIEVING", failed_phase: "RETRIEVING", error: null, failure_reason: "no_image_results", notes: [],
+    steps: [{ task_id: "t1", name: "SLURM_Import_Results.py", version: null, status: "FAILED", started: "2026-12-01T10:00:00Z",
+      ended: "2026-12-01T10:04:00Z", jobs: [], error: null }],
+  }));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+  await settle();
+  expect(screen.getByText(/produced no images/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Reuse settings" })).toBeInTheDocument();
+});
+
+test("a failed run without a reason code tells the member to send the workflow ID to the administrator", async () => {
+  fetchWorkflowHistory.mockResolvedValue(page([run({ status: "FAILED" })]));
+  fetchWorkflowHistoryDetail.mockResolvedValue(detail({ status: "FAILED", failed_phase: null, error: null, failure_reason: null, notes: [] }));
+  render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+  await settle();
+  userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+  await settle();
+  expect(screen.getByText("The workflow did not complete.")).toBeInTheDocument();
+  expect(screen.getByText(/send the workflow ID to your administrator/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
 });
 
 test("a job without a state shows a dash instead of an empty tag", async () => {

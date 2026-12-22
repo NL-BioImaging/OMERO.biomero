@@ -64,6 +64,41 @@ CANCEL_OUTCOME_MESSAGES = {
 }
 
 
+# What a run recorded, matched on the server so that members get the meaning without the text (recorded text
+# is for administrators). Exact patterns only: the first matching reason wins. The reason pattern is the start
+# of the text biomero-scripts records when the import finds no images and no other output was requested; it
+# must not match the success-path "No image results found; nothing was imported".
+FAILURE_REASONS = (
+    ('no_image_results', re.compile(r'No image results found to import', re.I)),
+)
+# biomero-scripts records these plain sentences in the error of a cancelled run: a Slurm job that ended before
+# the cancel, and an abort during the import of the results. They may follow another sentence (". ").
+# The rest of that error (cancel text, job lists, internals) is not for members: only these sentences are sent.
+OUTCOME_NOTE_PATTERNS = (
+    re.compile(r'Slurm job \d+ had already ended \([A-Z_]+\); its results were not imported\.'),
+    re.compile(r'The import of the results was stopped; results already imported or queued for import stay in OMERO\.'),
+)
+
+
+def _failure_reason(text):
+    return next((code for code, pattern in FAILURE_REASONS if pattern.search(text or '')), None)
+
+
+def _outcome_notes(text):
+    return list(dict.fromkeys(note for pattern in OUTCOME_NOTE_PATTERNS for note in pattern.findall(text or '')))
+
+
+def _apply_recorded_text_policy(config, conn):
+    """Derive the reason code and notes for every viewer, then drop the recorded text for non-administrators."""
+    recorded = '\n'.join(filter(None, [config['error'], *(step['error'] for step in config['steps'])]))
+    config['failure_reason'] = _failure_reason(recorded)
+    config['notes'] = _outcome_notes(config['error'])
+    if not conn.isAdmin():
+        config['error'] = None
+        for step in config['steps']:
+            step['error'] = None
+
+
 def _utc_timestamp(value):
     # WorkflowProgressView uses DateTime without timezone. Its writer stores
     # event timestamps in UTC; retain that meaning when serializing to browsers.
@@ -630,11 +665,13 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
             config['steps'] = _steps(tracker, run, tasks, config['status'])
             config.update(_phase_summary(config['status'], config['steps']))
             _close_steps(config['status'], config['steps'])
+            _apply_recorded_text_policy(config, conn)
             if light:
                 # The status page refreshes a running run with this cheap answer: no OMERO lookups.
                 return JsonResponse({key: config[key] for key in (
-                    'workflow_id', 'status', 'ended', 'error', 'steps', 'phases', 'phase', 'failed_phase',
-                    'cancel_requested', 'cancel_reason', 'cancel_requested_by', 'cancel_requested_by_name', 'can_cancel')})
+                    'workflow_id', 'status', 'ended', 'error', 'failure_reason', 'notes', 'steps', 'phases', 'phase',
+                    'failed_phase', 'cancel_requested', 'cancel_reason', 'cancel_requested_by', 'cancel_requested_by_name',
+                    'can_cancel')})
             config['logs'] = _slurm_logs(conn, run.id)
             config['script_output'] = _script_output(conn, run)
             try:

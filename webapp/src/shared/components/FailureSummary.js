@@ -7,10 +7,11 @@ import { Button, Callout, Collapse } from "@blueprintjs/core";
 
 /**
  * A failure in plain language for members: what went wrong and what to do next.
- * The raw error text stays folded away under "Details" for whoever helps them.
+ * The raw error text stays folded away under "Details"; the server sends it to administrators only,
+ * so members see no Details.
  *
  * @param {{summary: string, next: string}} hint - from the page's failure hint module
- * @param {string} details - the recorded error text, if any
+ * @param {string} [details] - the recorded error text; only present for administrators
  */
 export default function FailureSummary({ hint, details, children }) {
   const [open, setOpen] = useState(false);

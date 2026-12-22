@@ -116,3 +116,18 @@ test("no notice while the processor is available", () => {
   render(<TabContainer />);
   expect(screen.queryByText(/No script processor is available/)).not.toBeInTheDocument();
 });
+
+test("a section the user opened stays open while the loaded details replace the script list", async () => {
+  const fetchScriptDetails = mockContext();
+  const view = render(<TabContainer />);
+  await waitFor(() => expect(fetchScriptDetails).toHaveBeenCalled());
+  const toggle = () => screen.getAllByRole("button", { name: /section/ })[1];
+  fireEvent.click(toggle());
+  // Blueprint labels the caret of an open section "collapse section"
+  expect(toggle()).toHaveAttribute("aria-label", "collapse section");
+  // A details answer replaces state.scripts with new objects
+  const updated = JSON.parse(JSON.stringify(scripts));
+  useAppContext.mockReturnValue({ ...useAppContext(), state: { scripts: updated } });
+  view.rerender(<TabContainer />);
+  expect(toggle()).toHaveAttribute("aria-label", "collapse section");
+});

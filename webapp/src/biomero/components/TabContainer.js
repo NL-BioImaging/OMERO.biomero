@@ -52,23 +52,31 @@ const TabContainer = () => {
     setFilteredData(filtered);
   }, [searchQuery, state.scripts, user.isAdmin]);
 
-  // Initialize open sections - auto-open admin sections or first section per tab
+  // Initialize open sections - auto-open admin sections or first section per
+  // tab. A tab keeps the section the user opened while the details loads
+  // below replace state.scripts; it is reset only when that section is gone.
   useEffect(() => {
-    if (filteredData.length > 0) {
-      const initialOpenSections = {};
-      filteredData.forEach(folder => {
-        if (folder.ul && folder.ul.length > 0) {
-          // Find admin section or use first section
-          const adminSection = folder.ul.find(group => 
-            group.name.toLowerCase().includes("admin")
-          );
-          const sectionToOpen = adminSection || folder.ul[0];
-          const folderId = `${folder.name}-${sectionToOpen.name}`;
-          initialOpenSections[folder.name] = folderId;
+    if (filteredData.length === 0) return;
+    setOpenSectionsPerTab((prev) => {
+      const next = {};
+      filteredData.forEach((folder) => {
+        if (!folder.ul || folder.ul.length === 0) return;
+        const kept = folder.ul.find(
+          (group) => `${folder.name}-${group.name}` === prev[folder.name]
+        );
+        if (kept || (folder.name in prev && prev[folder.name] === null)) {
+          next[folder.name] = prev[folder.name];
+          return;
         }
+        // Find admin section or use first section
+        const adminSection = folder.ul.find((group) =>
+          group.name.toLowerCase().includes("admin")
+        );
+        const sectionToOpen = adminSection || folder.ul[0];
+        next[folder.name] = `${folder.name}-${sectionToOpen.name}`;
       });
-      setOpenSectionsPerTab(initialOpenSections);
-    }
+      return next;
+    });
   }, [filteredData]);
 
   // Only the cards of the selected tab's open section ask for their details.

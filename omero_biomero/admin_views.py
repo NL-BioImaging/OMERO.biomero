@@ -434,7 +434,7 @@ def admin_config(request, conn=None, **kwargs):
                             changed.add(f"{section}.{key}")
                 else:
                     # Update or add the keys in the section
-                    effective_ui = None
+                    effective_config = None
                     for key, value in settingsd.items():
                         if (
                             section == "UI"
@@ -442,7 +442,7 @@ def admin_config(request, conn=None, **kwargs):
                             and key not in config[section]
                             and str(value).strip() in ("", "[]")
                             and not (
-                                effective_ui := effective_ui or _load_ini_config()
+                                effective_config := effective_config or _load_ini_config()
                             ).has_option(section, key)
                         ):
                             # The form derives these lists; an empty one is no
@@ -454,7 +454,7 @@ def admin_config(request, conn=None, **kwargs):
                             and key not in config[section]
                             and _same_value(value, SLURM_OPTION_DEFAULTS[key])
                             and not (
-                                effective_ui := effective_ui or _load_ini_config()
+                                effective_config := effective_config or _load_ini_config()
                             ).has_option(section, key)
                         ):
                             # The form shows the default for an absent option;

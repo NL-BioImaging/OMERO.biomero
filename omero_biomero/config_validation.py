@@ -25,7 +25,8 @@ CLUSTER_CHECK_LIMITS = {
 }
 
 # [SLURM] options the form shows with a default while the file lacks them;
-# typing the default back is no edit.
+# typing the default back is no edit. Keep in step with the fallbacks in
+# webapp SettingsForm.js and the defaults in biomero core.
 SLURM_OPTION_DEFAULTS = {
     "cluster_check_timeout": "10",
     "cluster_check_interval": "60",

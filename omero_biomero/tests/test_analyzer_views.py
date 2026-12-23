@@ -1,4 +1,5 @@
 import json
+import os
 import time
 import configparser
 from types import SimpleNamespace
@@ -37,10 +38,28 @@ class AnalyzerViewsTests(TestCase):
                         {"default": DummyCache("dummy", {})})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # These tests exercise the process-local fallback. With OMERODIR set (as
+        # in the omeroweb image) the module would pick a real file cache under
+        # <OMERODIR>/var and share entries with other tests and runs, so run
+        # without OMERODIR and with the module's cache state reset (#147).
+        # DescriptorFileCacheTests covers the file cache with a temp OMERODIR.
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("OMERODIR", None)
+        self._reset_descriptor_cache_state()
+        self.addCleanup(self._reset_descriptor_cache_state)
         av._local_descriptor_cache.clear()
         self.addCleanup(av._local_descriptor_cache.clear)
         av.invalidate_workflow_config()
         self.addCleanup(av.invalidate_workflow_config)
+
+    @staticmethod
+    def _reset_descriptor_cache_state():
+        from omero_biomero import analyzer_views as av
+
+        av._file_descriptor_cache = None
+        av._file_cache_checked = False
 
     def _as_config(self, stub):
         """Serve ``stub`` as the parsed configuration and the config client."""

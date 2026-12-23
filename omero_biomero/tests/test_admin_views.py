@@ -243,7 +243,7 @@ class AdminConfigTests(TestCase):
 
         self.assertEqual(resp.status_code, 200)
         written = cfg_path.read_text()
-        self.assertIn("keep = value", written)
+        self.assertIn("keep=value", written)  # an untouched line stays as written
         self.assertNotIn("remove = value", written)
         self.assertNotIn("remove_too", written)
 
@@ -566,6 +566,12 @@ class AdminConfigTests(TestCase):
             def get_config_write_path(cls):
                 return str(ini)
 
+            @classmethod
+            def load_config(cls):
+                parser = configparser.ConfigParser(allow_no_value=True)
+                parser.read(ini)
+                return parser
+
         with patch("omero_biomero.admin_views.SlurmClient", StubSlurm), patch(
             "omero_biomero.admin_views.CONFIG_FILE_PATH",
             str(json_config or self._tmpdir / "config.json"),
@@ -787,6 +793,132 @@ class AdminConfigTests(TestCase):
             }}, ini, json_config)
         self.assertEqual(response.status_code, 400)
         self.assertEqual((ini.read_bytes(), json_config.read_bytes()), before)
+
+    # A save changes only what was edited (OMERO.biomero#120). The files are
+    # written and compared as bytes.
+    _INI = (
+        b"# Site settings\n[SLURM]\nslurm_data_path=/data\nSlurm_Images_Path = /img\n"
+        b"\n# the workflows\n[WORKFLOWS]\nwf = wf_folder\nwf_job = job.sh\n"
+        b"wf_repo = https://github.com/org/wf/tree/v1.0.0\n\n"
+        b"[UI]\nmax_batch_jobs=100\n\n"
+        b"[changelog]\n# Config automatically updated by old (1) via the web UI on 2020-01-01 00:00:00\n"
+    )
+    _FULL_PAYLOAD = {"config": {
+        "SLURM": {"slurm_data_path": "/data", "slurm_images_path": "/img"},
+        "WORKFLOWS": {"wf": "wf_folder", "wf_job": "job.sh",
+                      "wf_repo": "https://github.com/org/wf/tree/v1.0.0"},
+        "UI": {"max_batch_jobs": "100"},
+    }}
+
+    def _ini_file(self, content=None):
+        ini = self._tmpdir / "slurm-config.ini"
+        ini.write_bytes(self._INI if content is None else content)
+        return ini
+
+    def _workflow_repo_payload(self, version):
+        payload = json.loads(json.dumps(self._FULL_PAYLOAD))
+        payload["config"]["WORKFLOWS"]["wf_repo"] = (
+            f"https://github.com/org/wf/tree/{version}")
+        return payload
+
+    def test_save_without_changes_leaves_both_files_byte_identical(self):
+        ini = self._ini_file()
+        json_config = self._tmpdir / "config.json"
+        json_config.write_bytes(b'{"UPLOADER": {"enabled": true}}')
+        before = (ini.read_bytes(), json_config.read_bytes())
+        payload = json.loads(json.dumps(self._FULL_PAYLOAD))
+        payload["config"]["UPLOADER"] = {"enabled": True}
+        response = self._post_config(payload, ini, json_config)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((ini.read_bytes(), json_config.read_bytes()), before)
+
+    def test_changing_a_value_and_changing_it_back_restores_the_ini_bytes(self):
+        ini = self._ini_file()
+        before = ini.read_bytes()
+        self.assertEqual(self._post_config(
+            self._workflow_repo_payload("v1.1.0"), ini).status_code, 200)
+        changed = ini.read_bytes()
+        self.assertNotEqual(changed, before)
+        self.assertIn(b"slurm_data_path=/data", changed)  # untouched lines stay
+        self.assertIn(b"# the workflows\n[WORKFLOWS]\nwf = wf_folder", changed)
+        self.assertEqual(self._post_config(
+            self._workflow_repo_payload("v1.0.0"), ini).status_code, 200)
+        self.assertEqual(ini.read_bytes(), before)
+
+    def test_save_does_not_create_a_changelog_section(self):
+        ini = self._ini_file(b"[SLURM]\nslurm_data_path=/data\n")
+        self._post_config({"config": {"SLURM": {"slurm_data_path": "/other"}}}, ini)
+        self.assertEqual(ini.read_bytes(), b"[SLURM]\nslurm_data_path = /other\n")
+
+    def test_empty_derived_ui_lists_are_not_added_to_the_file(self):
+        ini = self._ini_file(b"[UI]\nmax_batch_jobs=100\n")
+        for value in ("[]", ""):
+            self._post_config({"config": {"UI": {
+                "max_batch_jobs": "100",
+                "original_pixels_not_required_workflows": value,
+                "plate_workflows": value}}}, ini)
+            self.assertEqual(ini.read_bytes(), b"[UI]\nmax_batch_jobs=100\n")
+        self._post_config({"config": {"UI": {
+            "max_batch_jobs": "100",
+            "original_pixels_not_required_workflows": '["seg"]'}}}, ini)
+        self.assertIn(b'original_pixels_not_required_workflows = ["seg"]', ini.read_bytes())
+
+    def test_an_existing_derived_ui_list_is_kept_and_updated_when_empty(self):
+        ini = self._ini_file(b'[UI]\noriginal_pixels_not_required_workflows=["seg"]\n')
+        self._post_config({"config": {"UI": {
+            "original_pixels_not_required_workflows": "[]"}}}, ini)
+        self.assertEqual(
+            ini.read_bytes(),
+            b"[UI]\noriginal_pixels_not_required_workflows = []\n")
+
+    def test_json_save_ends_with_one_newline_and_changing_back_restores_it(self):
+        ini = self._ini_file()
+        json_config = self._tmpdir / "config.json"
+        original = b'{\n  "UPLOADER": {\n    "enabled": true\n  }\n}\n'
+        json_config.write_bytes(original)
+        self._post_config({"config": {"UPLOADER": {"enabled": False}}}, ini, json_config)
+        changed = json_config.read_bytes()
+        self.assertTrue(changed.endswith(b"}\n") and not changed.endswith(b"\n\n"))
+        self.assertIn(b'"enabled": false', changed)
+        self._post_config({"config": {"UPLOADER": {"enabled": True}}}, ini, json_config)
+        self.assertEqual(json_config.read_bytes(), original)
+
+    def test_json_save_keeps_the_key_order_of_the_file(self):
+        ini = self._ini_file()
+        json_config = self._tmpdir / "config.json"
+        json_config.write_bytes(
+            b'{\n  "group_mappings": {\n    "3": "a",\n    "12": "b"\n  },\n'
+            b'  "UPLOADER": {\n    "enabled": true\n  }\n}\n')
+        before = json_config.read_bytes()
+        self._post_config({"config": {
+            "UPLOADER": {"enabled": True},
+            "group_mappings": {"12": "b", "3": "a"}}}, ini, json_config)
+        self.assertEqual(json_config.read_bytes(), before)
+        self._post_config({"config": {"group_mappings": {"12": "b", "3": "a", "5": "c"}}},
+                          ini, json_config)
+        self.assertEqual(
+            list(json.loads(json_config.read_text())["group_mappings"]),
+            ["3", "12", "5"])
+
+    def test_json_save_equal_to_the_file_leaves_a_hand_formatted_file_alone(self):
+        ini = self._ini_file()
+        json_config = self._tmpdir / "config.json"
+        json_config.write_bytes(b'{\n    "UPLOADER": {\n        "enabled": true\n    }\n}')
+        before = json_config.read_bytes()
+        self._post_config({"config": {"UPLOADER": {"enabled": True}}}, ini, json_config)
+        self.assertEqual(json_config.read_bytes(), before)
+
+    def test_save_logs_who_changed_which_options_without_values(self):
+        ini = self._ini_file()
+        payload = self._workflow_repo_payload("v9.9.9")
+        with self.assertLogs("omero_biomero.admin_views", "INFO") as logs:
+            self._post_config(payload, ini)
+        lines = [m for m in logs.output if "changed options" in m]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("admin", lines[0])
+        self.assertIn("WORKFLOWS.wf_repo", lines[0])
+        self.assertNotIn("v9.9.9", lines[0])
+        self.assertNotIn("SLURM", lines[0])
 
     def _create_tempfile(self, content: str) -> str:
         f = self._tmpdir / "temp.ini"

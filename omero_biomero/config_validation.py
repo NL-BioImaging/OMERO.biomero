@@ -8,6 +8,15 @@ from urllib.parse import urlsplit
 # [UI] keys shared by the settings API and the run endpoint's batch limit.
 UI_MAX_BATCH_JOBS = "max_batch_jobs"
 UI_ALLOW_DANGEROUS_JOBS = "allow_dangerous_jobs"
+# [UI] workflow lists the settings form derives; an empty one is not written to
+# a file that does not have it yet.
+UI_DERIVED_LIST_KEYS = (
+    "plate_workflows",
+    "zarr_workflows",
+    "dual_mode_workflows",
+    "zarr_v3_workflows",
+    "original_pixels_not_required_workflows",
+)
 # [SLURM] cluster check settings of biomero: option -> (min, max, label).
 # The same ranges biomero applies; the check itself clamps out-of-range values.
 CLUSTER_CHECK_LIMITS = {

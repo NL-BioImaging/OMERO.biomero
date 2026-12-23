@@ -11,7 +11,7 @@ export const getDjangoConstants = () => {
     USER: WEBCLIENT.USER,
     active_user: WEBCLIENT.active_user,
     username: WEBCLIENT.USER.username,
-    member_of_groups: WEBCLIENT.member_of_groups,
+    member_of_groups: WEBCLIENT.member_of_groups || [], // Groups the user may import into
     isAdmin: WEBCLIENT.isAdmin,
     CAN_CREATE: WEBCLIENT.CAN_CREATE,
     current_admin_privileges: WEBCLIENT.current_admin_privileges,
@@ -58,6 +58,9 @@ export const getDjangoConstants = () => {
     api_config: "/omero_biomero/api/biomero/admin/config/",
     api_run_workflow: "/omero_biomero/api/analyzer/workflows/", // append <name>/jobs/
     workflow_history: "/omero_biomero/api/analyzer/history/",
+    workflow_stats: "/omero_biomero/api/analyzer/stats/",
+    workflow_jobs: "/omero_biomero/api/analyzer/jobs/",
+    import_history: "/omero_biomero/api/importer/history/",
     get_workflows: "/omero_biomero/api/analyzer/scripts/",
     api_slurm_status: "/omero_biomero/api/analyzer/slurm/status/",
     api_attachments: "/omero_biomero/api/analyzer/attachments/",

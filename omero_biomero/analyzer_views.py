@@ -3,8 +3,11 @@ import json
 import logging
 import os
 import re
-from django.core.cache import cache
-
+import threading
+from collections import namedtuple
+from django.core.cache import caches
+from django.core.cache.backends.dummy import DummyCache
+from django.core.cache.backends.locmem import LocMemCache
 
 from biomero import SlurmClient
 from biomero.constants import workflow_batched, workflow, transfer
@@ -16,11 +19,16 @@ from omero.rtypes import unwrap, rbool, wrap, rlong, rlist
 import omero.model
 
 from biomero.detached import detached_mode_enabled
+from . import cluster_status
 from .config_validation import UI_ALLOW_DANGEROUS_JOBS, UI_MAX_BATCH_JOBS
-from .utils import parse_bool_env
+from .utils import get_member_groups, internal_error_response, parse_bool_env
 
 logger = logging.getLogger(__name__)
 
+
+START_FAILED_MESSAGE = (
+    "The workflow could not be started. Contact your administrator if this repeats."
+)
 
 # Built-in batch limits, matching the web form when [UI] does not set them.
 DEFAULT_MAX_BATCH_JOBS = 100
@@ -191,84 +199,54 @@ def run_workflow_script(request, conn=None, **kwargs):
             return JsonResponse({"error": batch_error}, status=400)
         script_name = constants.RUN_WF_BATCHED_SCRIPT if batch_enabled else constants.RUN_WF_SCRIPT
         
-        # Extract and use the active group ID if provided from the frontend
+        # The group the run starts in: the one the web page sends, else the
+        # session's current group. Both must be groups the user is a member of
+        # (an administrator can switch to any group, but results can only be
+        # imported into a group of which the user is a member).
         active_group_id = params.pop("active_group_id", None)
-        
-        # Get the current user's username and available groups for debugging
-        current_user = conn.getUser()
-        username = current_user.getName()
-        
-        # Use group switching approach similar to BIOMERO.importer
+        if active_group_id is not None and (
+                type(active_group_id) is not int):
+            return JsonResponse(
+                {"error": "The selected group is not valid."}, status=400)
+        group_id = (active_group_id if active_group_id is not None
+                    else conn.getEventContext().groupId)
+        if group_id not in {g["id"] for g in get_member_groups(conn)}:
+            logger.info(
+                f"Refused a start of {workflow_name} in group {group_id}: "
+                f"user {conn.getUserId()} is not a member")
+            return JsonResponse({"error": (
+                "You are not a member of the selected group, so you cannot "
+                "run workflows in it. Select one of your groups.")},
+                status=403)
+
         if active_group_id is not None:
-            logger.info(
-                f"Switching to group {active_group_id} for user {username} "
-                f"in workflow {workflow_name}"
-            )
-            
-            # Use the same approach as BIOMERO.importer: switch to group
-            # This ensures OMERO script runs with correct group permissions
+            # The script runs in the session's group: switch to the chosen one.
             try:
-                # First, try to set the group directly if the user has access
                 conn.setGroupForSession(active_group_id)
-                
-                # Verify the group switch was successful
-                current_group = conn.getEventContext().groupId
-                if current_group != active_group_id:
-                    logger.warning(
-                        f"Group switch may not have taken effect. "
-                        f"Expected: {active_group_id}, Current: {current_group}"
-                    )
-                else:
-                    logger.info(
-                        f"Successfully switched to group {active_group_id} "
-                        f"for workflow {workflow_name}"
-                    )
-                
-            except Exception as group_error:
+            except Exception:
+                return internal_error_response(
+                    logger, "Switching the group for a workflow start",
+                    "The workflow could not be started in the selected group.",
+                    conn, status=403)
+            if conn.getEventContext().groupId != active_group_id:
                 logger.error(
-                    f"Failed to switch to group {active_group_id}: "
-                    f"{group_error}"
-                )
-                return JsonResponse({
-                    "error": f"Cannot access group {active_group_id}. "
-                             "Check group permissions."
-                }, status=403)
-        else:
-            # Log when no group is specified (uses default)
-            current_group = conn.getEventContext().groupId
-            logger.info(
-                f"No group specified for workflow {workflow_name}, "
-                f"using current group {current_group}"
-            )
+                    f"Group switch to {active_group_id} did not take effect")
+                return JsonResponse({"error": (
+                    "The workflow could not be started in the selected "
+                    "group.")}, status=500)
 
         # Apply BIOMERO's type conversion logic
         params = prepare_workflow_parameters(workflow_name, params)
 
-        # Verify group context before running script
-        current_context = conn.getEventContext()
-        current_group_id = current_context.groupId
-        current_user_id = current_context.userId
-        
-        logger.info(
-            f"BIOMERO GROUP DEBUG: About to run script {script_name} "
-            f"for workflow {workflow_name} "
-            f"with user {current_user_id} in group {current_group_id}. "
-            f"Originally requested group: {active_group_id}"
-        )
-        
-        if active_group_id and current_group_id != active_group_id:
-            logger.error(
-                f"Group context mismatch! Expected: {active_group_id}, "
-                f"Actual: {current_group_id}"
-            )
-            return JsonResponse({
-                "error": f"Group context failed to switch to "
-                         f"{active_group_id}. "
-                         f"Currently in group {current_group_id}."
-            }, status=500)
-
         # Connect to OMERO Script Service
         svc = conn.getScriptService()
+
+        # No start while the stored check says the cluster is unreachable.
+        refusal = cluster_status.refuse_start_message(svc)
+        if refusal:
+            logger.info(
+                f"Refused a start of {workflow_name}: cluster unreachable")
+            return JsonResponse({"error": refusal}, status=503)
 
         # Find the workflow script by name
         scripts = svc.getScripts()
@@ -557,28 +535,17 @@ def run_workflow_script(request, conn=None, **kwargs):
                 }
             )
 
-        except Exception as e:
-            logger.error(
-                f"Error executing script {script_name} for {workflow_name}: {str(e)}"
-            )
-            return JsonResponse(
-                {
-                    "error": f"Failed to execute script {script_name} for {workflow_name}: {str(e)} -- inputs: {inputs}"
-                },
-                status=500,
-            )
+        except Exception:
+            return internal_error_response(
+                logger, f"Starting script {script_name} for {workflow_name}",
+                START_FAILED_MESSAGE, conn)
 
     except json.JSONDecodeError:
         logger.error("Invalid JSON data")
         return JsonResponse({"error": "Invalid JSON data"}, status=400)
-    except Exception as e:
-        logger.error(f"Error processing request: {str(e)}")
-        return JsonResponse(
-            {
-                "error": f"Failed to execute workflow for {workflow_name} {inputs}: {str(e)}"
-            },
-            status=500,
-        )
+    except Exception:
+        return internal_error_response(
+            logger, "Starting a workflow", START_FAILED_MESSAGE, conn)
 
 
 @login_required()
@@ -592,23 +559,157 @@ def list_workflows(request, conn=None, **kwargs):
     load, and regular users get it without the admin-only config endpoint.
     """
     try:
-        with SlurmClient.from_config(config_only=True) as sc:
-            workflows = list(sc.slurm_model_images.keys())
-            compute_options = {
-                name: workflow_compute_options(sc, name) for name in workflows
-            }
+        config = _workflow_config()
+        workflows = list(config.slurm_model_repos)
+        compute_options = {
+            name: workflow_compute_options(config, name) for name in workflows
+        }
         return JsonResponse({
             "workflows": workflows,
             "computeOptions": compute_options,
         })
-    except Exception as e:
-        logger.error(f"Error listing workflows: {str(e)}")
-        return JsonResponse({"error": str(e)}, status=500)
+    except Exception:
+        return internal_error_response(
+            logger, "Listing workflows",
+            "The workflows could not be listed. Contact your administrator if this repeats.",
+            conn)
+
+
+# The workflow settings the descriptor and list views need, read from the
+# BIOMERO configuration without building a SlurmClient. Building one fetches
+# and parses every configured descriptor (about 1.5 s for 20 workflows, even
+# with GitHub answered from its own cache), which a name lookup or the list
+# cannot afford on every request.
+_WorkflowConfig = namedtuple(
+    "_WorkflowConfig",
+    ["slurm_model_repos", "slurm_model_use_gpu", "inject_gpu_flag"],
+)
+_config_lock = threading.Lock()
+_client_lock = threading.Lock()
+_config_cache = {"signature": None, "config": None, "client": None}
+
+
+# Uses biomero's config helpers (get_config_paths, load_config,
+# _get_config_value, _CONFIG_ENV_VARS) so the values match from_config; the
+# parity test in test_analyzer_views guards that coupling. Other web workers
+# notice a save by the files' time and size (st_mtime_ns).
+def _config_signature():
+    """Identify the configuration files and environment in effect now.
+
+    Changes when an administrator saves the settings (the files change) or
+    the overriding environment variable does; read once per request, this is
+    a few ``stat`` calls.
+    """
+    files = []
+    for path in SlurmClient.get_config_paths():
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue
+        files.append((path, stat.st_mtime_ns, stat.st_size))
+    env_names = SlurmClient._CONFIG_ENV_VARS[("SLURM", "inject_gpu_flag")]
+    return (tuple(files), tuple(os.environ.get(n) for n in env_names))
+
+
+def _parse_workflow_config():
+    """Read the workflows from the configuration as ``from_config`` does."""
+    configs = SlurmClient.load_config()
+    models = {}
+    for section_name in ("MODELS", "WORKFLOWS"):
+        if configs.has_section(section_name):
+            models.update(dict(configs.items(section_name)))
+    repos, use_gpu = {}, {}
+    for key, value in models.items():
+        if key.endswith("_repo"):
+            repos[key[:-len("_repo")]] = value
+        elif key.endswith("_job"):
+            continue
+        elif key.endswith("_use_gpu"):
+            use_gpu[key[:-len("_use_gpu")]] = (
+                str(value).lower() in constants.TRUTHY_VALUES)
+    inject_gpu_flag = SlurmClient._get_config_value(
+        configs,
+        section="SLURM",
+        option="inject_gpu_flag",
+        default=False,
+        env_vars=SlurmClient._CONFIG_ENV_VARS[("SLURM", "inject_gpu_flag")],
+        value_type=bool,
+    )
+    return _WorkflowConfig(repos, use_gpu, inject_gpu_flag)
+
+
+def _current_config_locked():
+    signature = _config_signature()
+    if _config_cache["signature"] != signature:
+        _config_cache.update(
+            signature=signature, config=_parse_workflow_config(), client=None)
+    return _config_cache["config"]
+
+
+def _workflow_config():
+    """Return the configured workflows, parsed again only when the files change."""
+    with _config_lock:
+        return _current_config_locked()
+
+
+def _config_client():
+    """Return a config-only SlurmClient for fetching a descriptor.
+
+    Built once per web worker and configuration: construction fetches every
+    configured descriptor. It never opens a connection, so it is shared. The
+    build runs under its own lock, so requests that only need the parsed
+    workflows (the list, cache hits) are not held up by it, and a failed
+    build is simply tried again by the next miss.
+    """
+    with _client_lock:
+        with _config_lock:
+            _current_config_locked()
+            signature = _config_cache["signature"]
+            client = _config_cache["client"]
+        if client is not None:
+            return client
+        client = SlurmClient.from_config(config_only=True)
+        with _config_lock:
+            if _config_cache["signature"] == signature:
+                _config_cache["client"] = client
+        return client
+
+
+def invalidate_workflow_config():
+    """Forget the parsed configuration (an administrator just saved it)."""
+    with _config_lock:
+        _config_cache.update(signature=None, config=None, client=None)
 
 
 def _is_versioned_url(url_or_name: str) -> bool:
     """Return True when the identifier points at a pinned GitHub tree ref."""
     return bool(url_or_name and "/tree/v" in str(url_or_name))
+
+
+# Descriptor cache lifetimes: a pinned release is immutable, anything else
+# may move. Constants, not settings: nobody needs to tune them, and a changed
+# workflow version does not wait for them (the cache key holds the URL).
+DESCRIPTOR_TTL_VERSIONED = 86400
+DESCRIPTOR_TTL_UNVERSIONED = 3600
+
+# Used when the site configures no real cache (OMERO.web's default is Django's
+# DummyCache, which stores nothing): one per web worker process, so each worker
+# fetches a descriptor once. Sharing between workers needs a site cache
+# (omero.web.caches).
+_local_descriptor_cache = LocMemCache("biomero-workflow-descriptors", {})
+
+
+def _descriptor_cache():
+    """Return the cache for workflow descriptors.
+
+    The site's default cache when it stores anything (shared by all web
+    workers), else a process-local one, so the descriptors are not fetched
+    from GitHub again on every page load.
+    """
+    default = caches["default"]
+    if isinstance(default, DummyCache):
+        return _local_descriptor_cache
+    return default
 
 
 @login_required()
@@ -620,9 +721,11 @@ def get_workflow_metadata(request, conn=None, **kwargs):
 
     Returns the biomero-schema descriptor dict enriched with ``githubUrl``.
 
-    Caching strategy:
-    - Versioned URLs (/tree/vX.Y.Z) are immutable → 24-hour Django cache TTL.
-    - Unversioned / name-only lookups         → 1-hour Django cache TTL.
+    Caching strategy (see ``_descriptor_cache`` for where it is kept):
+    - The key holds the workflow's configured repository URL, so changing a
+      workflow's version in the admin settings reads a new entry at once.
+    - Versioned URLs (/tree/vX.Y.Z) are immutable → 24-hour TTL.
+    - Unversioned URLs                           → 1-hour TTL.
     - A separate ``*:stale`` key is stored indefinitely so that when GitHub
       returns a rate-limit error (429) the last known good data is served
       instead of a hard error.
@@ -637,41 +740,57 @@ def get_workflow_metadata(request, conn=None, **kwargs):
         )
 
     identifier = repo_url or workflow_name
-    cache_key = f"workflow_metadata:{identifier}"
-    stale_key = f"{cache_key}:stale"
+    cache = _descriptor_cache()
     no_cache = "no-cache" in request.headers.get("Cache-Control", "")
+    cache_key = None
 
-    cached = None if no_cache else cache.get(cache_key)
-    if cached is not None:
-        response = JsonResponse(cached)
+    def hit(data):
+        response = JsonResponse(data)
         response["X-Cache"] = "HIT"
         return response
 
     try:
-        with SlurmClient.from_config(config_only=True) as sc:
-            if repo_url:
-                metadata = sc.generic_descriptor_from_github(repo_url)
-                enriched = {**metadata, "githubUrl": repo_url}
-            else:
-                if workflow_name not in sc.slurm_model_images:
-                    return JsonResponse(
-                        {"error": "Workflow not found"}, status=404
-                    )
-                metadata = sc.generic_descriptor_from_github(workflow_name)
-                github_url = sc.slurm_model_repos.get(workflow_name)
-                enriched = {**metadata, "name": workflow_name, "githubUrl": github_url}
+        # The key is known without building a SlurmClient, so a cached
+        # descriptor is served from the parsed configuration alone.
+        if repo_url:
+            github_url = repo_url
+        else:
+            repos = _workflow_config().slurm_model_repos
+            if workflow_name not in repos:
+                return JsonResponse({"error": "Workflow not found"}, status=404)
+            github_url = repos[workflow_name]
+        cache_key = f"workflow_metadata:{identifier}:{github_url}"
+        cached = None if no_cache else cache.get(cache_key)
+        if cached is not None:
+            return hit(cached)
 
-        # Versioned URLs are immutable — cache aggressively.
-        ttl = 86400 if _is_versioned_url(identifier) else 3600
+        client = _config_client()
+        target = identifier
+        if not repo_url and client.slurm_model_repos.get(
+                workflow_name) != github_url:
+            # The configuration changed between the lookup and the client:
+            # fetch the URL the cache key names, not the client's own.
+            target = github_url
+        metadata = client.generic_descriptor_from_github(target)
+        if repo_url:
+            enriched = {**metadata, "githubUrl": repo_url}
+        else:
+            enriched = {**metadata, "name": workflow_name, "githubUrl": github_url}
+
+        ttl = (
+            DESCRIPTOR_TTL_VERSIONED
+            if _is_versioned_url(github_url)
+            else DESCRIPTOR_TTL_UNVERSIONED
+        )
         cache.set(cache_key, enriched, ttl)
         # Always refresh the stale fallback with no expiry so it survives future 429s.
-        cache.set(stale_key, enriched, None)
+        cache.set(f"{cache_key}:stale", enriched, None)
         response = JsonResponse(enriched)
         response["X-Cache"] = "MISS"
         return response
     except Exception as e:
         # On GitHub rate-limit (or any transient error) try to serve stale data.
-        stale = cache.get(stale_key)
+        stale = cache.get(f"{cache_key}:stale") if cache_key else None
         if stale is not None:
             logger.warning(
                 f"GitHub error for {identifier!r} — serving stale cache: {e}"
@@ -679,19 +798,68 @@ def get_workflow_metadata(request, conn=None, **kwargs):
             response = JsonResponse(stale)
             response["X-Cache"] = "STALE"
             return response
-        logger.error(
-            f"Error fetching metadata for workflow {workflow_name or repo_url}: {str(e)}"
-        )
-        return JsonResponse({"error": str(e)}, status=500)
+        return internal_error_response(
+            logger, f"Fetching metadata for workflow {workflow_name or repo_url}",
+            "The workflow description could not be loaded. Contact your administrator if this repeats.",
+            conn)
+
+
+# One request reads at most this many scripts; the page asks for one at a time.
+MAX_SCRIPT_IDS_PER_REQUEST = 25
+
+# Script details change only when the script file does, so they are kept per
+# script ID and file hash. Plain `getParams` runs the script on the processor
+# for every call (the BIOMERO scripts are dynamic), which a page load cannot
+# afford repeatedly.
+SCRIPT_DETAILS_TTL = 24 * 3600
+
+
+def _script_name_only(script_id, script):
+    """The entry for a script whose details are not read."""
+    return {
+        "id": script_id,
+        "name": script.name.replace("_", " "),
+        "description": "No description available",
+        "authors": "Unknown",
+        "version": "Unknown",
+    }
+
+
+def _script_details(script_id, params):
+    return {
+        "id": script_id,
+        "name": params.name.replace("_", " "),
+        "description": unwrap(params.description)
+        or "No description available",
+        "authors": ", ".join(params.authors) if params.authors else "Unknown",
+        "version": params.version or "Unknown",
+    }
 
 
 @login_required()
+@require_http_methods(["GET"])
 def get_workflows(request, conn=None, **kwargs):
+    """GET /api/analyzer/scripts/?script_ids=1,2 -> name, description,
+    authors and version of each script.
+
+    One ``getParams`` attempt per script, and none after the script
+    processor reported it is unavailable: the answer then holds the names
+    only and ``processor_available: false`` (the page shows one notice and
+    stops asking). Read details are kept in the descriptor cache per script ID
+    and file hash.
+    """
     script_ids = request.GET.get("script_ids", "").split(",")
     script_ids = [int(id) for id in script_ids if id.isdigit()]
+    if len(script_ids) > MAX_SCRIPT_IDS_PER_REQUEST:
+        return JsonResponse(
+            {"error": f"At most {MAX_SCRIPT_IDS_PER_REQUEST} scripts per request."},
+            status=400,
+        )
 
     script_menu_data = []
     error_logs = []
+    processor_available = True
+    cache = _descriptor_cache()
 
     scriptService = conn.getScriptService()
 
@@ -701,70 +869,69 @@ def get_workflows(request, conn=None, **kwargs):
             if script is None:
                 error_logs.append(f"Script {script_id} not found")
                 continue
+            if not processor_available:
+                script_menu_data.append(_script_name_only(script_id, script))
+                continue
 
-            # Try to get script parameters with retry logic
-            params = None
-            for attempt in range(3):  # Try up to 3 times
-                try:
-                    params = scriptService.getParams(script_id)
-                    if params is not None:
-                        break  # Success, exit retry loop
-                except Exception as e:
-                    error_msg = str(e)
-                    if attempt == 2:  # Last attempt
-                        # Check if this is a SLURM connection error
-                        if "Can't find params" in error_msg:
-                            logger.warning(f"Script {script_id} ({script.name}) requires SLURM cluster connection which is unavailable")
-                            # Create informative fallback data for SLURM scripts
-                            params = type('MockParams', (), {
-                                'name': script.name.replace('_', ' '),
-                                'description': 'SLURM cluster connection required but unavailable. Please ensure the SLURM cluster is running and accessible.',
-                                'authors': ['BIOMERO'],
-                                'version': 'Unknown (SLURM offline)'
-                            })()
-                        else:
-                            logger.error(f"Failed to get params for script {script_id} ({script.name}) after 3 attempts: {error_msg}")
-                    else:
-                        logger.warning(f"Attempt {attempt + 1} failed for script {script_id}: {error_msg}, retrying...")
-                        # Brief pause before retry
-                        import time
-                        time.sleep(0.1)
+            try:
+                file_hash = script.getHash()
+            except Exception:
+                file_hash = None  # not cacheable without the file hash
+            cache_key = (
+                f"script_details:{script_id}:{file_hash}" if file_hash else None
+            )
+            cached = cache.get(cache_key) if cache_key else None
+            if cached is not None:
+                script_menu_data.append(cached)
+                continue
+
+            try:
+                params = scriptService.getParams(script_id)
+            except omero.NoProcessorAvailable:
+                logger.warning(
+                    "No script processor available; script details are not read"
+                )
+                processor_available = False
+                script_menu_data.append(_script_name_only(script_id, script))
+                continue
+            except Exception as e:
+                if "Can't find params" in str(e):
+                    logger.warning(
+                        f"Script {script_id} ({script.name}) requires SLURM cluster connection which is unavailable"
+                    )
+                    # Informative fallback data for SLURM scripts (not cached)
+                    params = type('MockParams', (), {
+                        'name': script.name.replace('_', ' '),
+                        'description': 'SLURM cluster connection required but unavailable. Please ensure the SLURM cluster is running and accessible.',
+                        'authors': ['BIOMERO'],
+                        'version': 'Unknown (SLURM offline)'
+                    })()
+                    script_menu_data.append(_script_details(script_id, params))
+                    continue
+                logger.exception(
+                    f"Failed to get params for script {script_id} ({script.name})"
+                )
+                script_menu_data.append(_script_name_only(script_id, script))
+                continue
 
             if params is None:
-                script_data = {
-                    "id": script_id,
-                    "name": script.name.replace("_", " "),
-                    "description": "No description available",
-                    "authors": "Unknown",
-                    "version": "Unknown",
-                }
-            else:
-                logger.info(f"Fetched params for script {script_id}: {params}")
-                script_data = {
-                    "id": script_id,
-                    "name": params.name.replace("_", " "),
-                    "description": unwrap(params.description)
-                    or "No description available",
-                    "authors": (
-                        ", ".join(params.authors)
-                        if params.authors
-                        else "Unknown"
-                    ),
-                    "version": params.version or "Unknown",
-                }
-
+                script_menu_data.append(_script_name_only(script_id, script))
+                continue
+            logger.info(f"Fetched params for script {script_id}: {params}")
+            script_data = _script_details(script_id, params)
+            if cache_key:
+                cache.set(cache_key, script_data, SCRIPT_DETAILS_TTL)
             script_menu_data.append(script_data)
-        except Exception as ex:
-            error_message = (
-                f"Error fetching script details for script {script_id}:"
-                f" {str(ex)}"
+        except Exception:
+            logger.exception(f"Error fetching script details for script {script_id}")
+            error_logs.append(
+                f"Script {script_id} could not be read. Contact your administrator if this repeats."
             )
-            logger.error(error_message)
-            error_logs.append(error_message)
 
     return JsonResponse({
         "script_menu": script_menu_data,
         "error_logs": error_logs,
+        "processor_available": processor_available,
     })
 
 
@@ -859,6 +1026,17 @@ def get_slurm_status(request, conn=None, **kwargs):
         # Find the script by name (same approach as run_workflow_script)
         scripts = scriptService.getScripts()
         roi_capability = get_roi_script_capability(scriptService, scripts)
+        # The stored check answers without waiting for the cluster; a worker
+        # without the check script gets the older check below.
+        stored = cluster_status.stored_status(
+            scriptService, scripts,
+            refresh=request.GET.get("refresh") in ("1", "true")
+            if hasattr(request, "GET") else False)
+        if stored is not None:
+            stored.setdefault(
+                "last_checked", datetime.datetime.now().isoformat())
+            stored["capabilities"] = {"roi_postprocessing": roi_capability}
+            return JsonResponse(stored)
         script = None
         for s in scripts:
             if unwrap(s.getName()) == script_name:
@@ -958,7 +1136,8 @@ def get_slurm_status(request, conn=None, **kwargs):
         else:
             status = {
                 "status": "unknown",
-                "message": f"SLURM status check failed: {error_msg}",
+                # Members see no raw exception text (OMERO.biomero#142)
+                "message": "SLURM status check failed; see the server log",
                 "last_checked": datetime.datetime.now().isoformat(),
                 "icon": "warning-sign",
                 "intent": "warning",
@@ -1083,9 +1262,11 @@ def get_attachments(request, conn=None, **kwargs):
 
         return JsonResponse({"attachments": attachments})
 
-    except Exception as e:
-        logger.exception("get_attachments failed")
-        return JsonResponse({"error": str(e)}, status=500)
+    except Exception:
+        return internal_error_response(
+            logger, "Listing attachments",
+            "The attachments could not be loaded. Contact your administrator if this repeats.",
+            conn)
 
 
 @login_required()
@@ -1160,6 +1341,8 @@ def get_object_annotations(request, conn=None, **kwargs):
 
         return JsonResponse({"annotations": annotations})
 
-    except Exception as e:
-        logger.exception("get_object_annotations failed")
-        return JsonResponse({"error": str(e)}, status=500)
+    except Exception:
+        return internal_error_response(
+            logger, "Listing object annotations",
+            "The annotations could not be loaded. Contact your administrator if this repeats.",
+            conn)

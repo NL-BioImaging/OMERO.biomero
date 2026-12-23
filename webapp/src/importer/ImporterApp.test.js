@@ -7,7 +7,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import ImporterApp from "./ImporterApp";
 
 const mockState = {
-  user: { active_group_id: 7, isAdmin: false, groups: [{ id: 7, name: "lab" }] },
+  user: { active_group_id: 7, isAdmin: false, groups: [{ id: 7, name: "lab" }], member_of_groups: [{ id: 7, name: "lab" }] },
   // No group folder mapping for the active group.
   groupFolderMappings: {},
   config: { UPLOADER: { enabled: true, upload_to_group_folder: true } },
@@ -38,6 +38,7 @@ jest.mock("../shared/components/GroupSelect", () => () => <div>Group select</div
 jest.mock("./components/FileBrowser", () => () => <div>File browser</div>);
 jest.mock("./components/ResumableUploader", () => () => <div>Uploader</div>);
 jest.mock("./components/AdminPanel", () => () => <div>Admin panel</div>);
+jest.mock("./components/ImportMonitor", () => () => <div>Native import monitor</div>);
 jest.mock("./components/NewContainerOverlay", () => () => null);
 jest.mock("./components/MetadataForms", () => () => null);
 
@@ -62,4 +63,19 @@ test("each tab explains a missing group folder in its own terms", () => {
   fireEvent.click(screen.getByRole("tab", { name: /Upload/ }));
   expect(screen.getByText(UPLOAD_WARNING)).toBeInTheDocument();
   expect(screen.queryByText("Uploader")).not.toBeInTheDocument();
+});
+
+test("the Monitor tab is native unless Metabase is switched on", () => {
+  render(<ImporterApp />);
+  fireEvent.click(screen.getByRole("tab", { name: /Monitor/ }));
+  expect(screen.getByText("Native import monitor")).toBeInTheDocument();
+  expect(screen.queryByTitle("Metabase dashboard")).not.toBeInTheDocument();
+});
+
+test("the Monitor tab shows the Metabase dashboard in metabase mode", () => {
+  document.body.innerHTML = '<div id="root" data-is-admin="false" data-status-dashboard="metabase" data-metabase-url="http://mb"></div>';
+  render(<ImporterApp />);
+  fireEvent.click(screen.getByRole("tab", { name: /Monitor/ }));
+  expect(screen.getByTitle("Metabase dashboard")).toBeInTheDocument();
+  expect(screen.queryByText("Native import monitor")).not.toBeInTheDocument();
 });

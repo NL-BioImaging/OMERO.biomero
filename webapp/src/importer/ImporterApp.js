@@ -1,5 +1,4 @@
-import { useEffect, useState, useRef } from "react";
-import useDashboard from "../shared/useDashboard";
+import { useEffect, useState } from "react";
 import { useAppContext } from "../AppContext";
 import FileBrowser from "./components/FileBrowser";
 import OmeroDataBrowser from "../shared/components/OmeroDataBrowser";
@@ -21,6 +20,8 @@ import "@blueprintjs/core/lib/css/blueprint.css";
 import NewContainerOverlay from "./components/NewContainerOverlay";
 import MetadataForms from "./components/MetadataForms";
 import { getImportWarning } from "./import_warnings";
+import ImportMonitor from "./components/ImportMonitor";
+import MetabaseDashboard, { metabaseModeEnabled } from "../shared/components/MetabaseDashboard";
 import { configFlagEnabled } from "../utils";
 
 const ASK_FOR_GROUP_FOLDER =
@@ -32,104 +33,26 @@ const NO_UPLOAD_FOLDER_WARNING =
   `Uploads are saved in the group folder, but the currently selected group has none. ${ASK_FOR_GROUP_FOLDER}`;
 
 
-const MonitorPanel = ({
-  iframeUrl,
-  metabaseError,
-  setMetabaseError,
-  isAdmin,
-  metabaseUrl,
-  dashboardError,
-  retryDashboard,
-}) => {
-  const iframeRef = useRef(null);
-
-  useEffect(() => {
-    const iframe = iframeRef.current;
-    if (!iframe) return;
-
-    const onLoad = () => {
-      try {
-        const doc = iframe.contentWindow.document;
-
-        doc.addEventListener("click", (e) => {
-          const a = e.target.closest("a");
-          if (a && a.href) {
-            try {
-              const url = new URL(a.href);
-              // Only redirect top window for links within our domain
-              if (["localhost", "127.0.0.1"].includes(url.hostname)) {
-                // Metabase behind a reverse proxy can generate absolute localhost
-                // URLs; rewrite them to the current public origin.
-                window.top.location.href =
-                  window.location.origin + url.pathname + url.search + url.hash;
-                e.preventDefault();
-              } else if (url.hostname === window.location.hostname) {
-                window.top.location.href = a.href;
-                e.preventDefault();
-              }
-            } catch (_) {
-              // ignore invalid URLs
-            }
-          }
-        });
-      } catch (err) {
-        console.warn("Could not attach click handler to iframe:", err);
-      }
-    };
-
-    iframe.addEventListener("load", onLoad);
-
-    return () => {
-      iframe.removeEventListener("load", onLoad);
-    };
-  }, [iframeUrl]);
-
-  return (
-    <div className="max-h-[calc(100vh-225px)] overflow-y-auto">
-      <H4>Monitor</H4>
-      <div className="bp5-form-group">
-        <div className="bp5-form-content">
-          <div className="bp5-form-helper-text">
-            View your active import progress, or browse some historical data,
-            here on this dashboard.
-          </div>
-          <div className="bp5-form-helper-text">
-            Tip: When an import is <b>Import Completed</b>, you can find your
-            result images by pasting the <b>UUID</b> in OMERO's search bar at
-            the top of your screen.
-          </div>
+const MonitorPanel = ({ active, endpoint }) => (
+  <div className="max-h-[calc(100vh-225px)] overflow-y-auto">
+    <H4>Monitor</H4>
+    <div className="bp5-form-group">
+      <div className="bp5-form-content">
+        <div className="bp5-form-helper-text">
+          View your active import progress, or browse some historical data,
+          here on this dashboard.
+        </div>
+        <div className="bp5-form-helper-text">
+          Tip: When an import is <b>Import Completed</b>, you can find your
+          result images by pasting the <b>UUID</b> in OMERO's search bar at
+          the top of your screen.
         </div>
       </div>
-      <div className="p-4">
-        {dashboardError && <Callout intent="warning" role="alert">
-          <p>{dashboardError}</p>
-          <Button icon="refresh" onClick={retryDashboard}>Retry monitor</Button>
-        </Callout>}
-        {!metabaseError ? (
-          <iframe
-            title="Metabase dashboard"
-            src={iframeUrl}
-            className="w-full h-[800px]"
-            frameBorder="0"
-            ref={iframeRef}
-            onError={() => setMetabaseError(true)}
-          />
-        ) : (
-          <div className="error">
-            Error loading Metabase dashboard. Please try refreshing the page.
-          </div>
-        )}
-        {isAdmin && (
-          <div className="mt-4 p-4 bg-blue-50 border border-blue-200 rounded">
-            <a href={metabaseUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:text-blue-800">
-              Click here to access the Metabase interface
-            </a>
-          </div>
-        )}
-      </div>
     </div>
-  );
-};
+    <MetabaseDashboard tokenAttribute="data-metabase-token-imports" endpoint={endpoint}
+      active={active} titled={false} />
+  </div>
+);
 
 const ImporterApp = () => {
   const {
@@ -147,7 +70,6 @@ const ImporterApp = () => {
   } = useAppContext();
 
   const [activeTab, setActiveTab] = useState("Import");
-  const [metabaseError, setMetabaseError] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [loadedTabs, setLoadedTabs] = useState({
     Import: true,
@@ -163,6 +85,13 @@ const ImporterApp = () => {
 
   const uploadToGroupFolderEnabled = configFlagEnabled(
     state.config?.UPLOADER?.upload_to_group_folder
+  );
+
+  // Offer only the groups the import endpoints accept; for an administrator
+  // the webclient list in state.user.groups also holds every other group.
+  const importGroups = state.user.member_of_groups;
+  const activeImportGroup = importGroups.find(
+    (group) => group.id === state.user.active_group_id
   );
 
   const getCurrentGroupFolder = () => {
@@ -410,8 +339,7 @@ const ImporterApp = () => {
     const uploadData = {
       selectedLocal,
       selectedOmero,
-      group: state.user.groups.find((g) => g.id === state.user.active_group_id)
-        ?.name,
+      group: activeImportGroup.name,
     };
 
     try {
@@ -614,19 +542,6 @@ const ImporterApp = () => {
     setActiveTab(newTabId);
   };
 
-  const metabaseUrl = document
-    .getElementById("root")
-    .getAttribute("data-metabase-url");
-  const metabaseToken = document
-    .getElementById("root")
-    .getAttribute("data-metabase-token-imports");
-  const isAdmin =
-    document.getElementById("root").getAttribute("data-is-admin") === "true";
-  const { iframeUrl, error: dashboardError, retry: retryDashboard } = useDashboard(
-    `${metabaseUrl}/embed/dashboard/${metabaseToken}#bordered=true&titled=false&refresh=20`,
-    state.urls.dashboard_imports, activeTab === "Monitor",
-  );
-
   useEffect(() => {
     loadOmeroTreeData();
     loadFolderData();
@@ -692,10 +607,6 @@ const ImporterApp = () => {
     if (datasetType) {
       datasetType = datasetType.charAt(0).toUpperCase() + datasetType.slice(1);
     }
-
-    const groupName = state.user.groups.find(
-      (g) => g.id === state.user.active_group_id
-    )?.name;
 
     return (
       <div className="h-full">
@@ -790,7 +701,7 @@ const ImporterApp = () => {
             <ResumableUploader
               datasetId={datasetId}
               datasetType={datasetType}
-              group={groupName}
+              group={activeImportGroup.name}
               groupId={state.user.active_group_id}
             />
           )}
@@ -1029,15 +940,24 @@ const ImporterApp = () => {
     );
   };
 
+  // Shown instead of the Import and Upload panels, which create containers
+  // and import into the active group.
+  const renderNotMemberWarning = () => (
+    <Callout intent="warning" icon="warning-sign">
+      You are not a member of the active group, so you cannot import into it. Select one of your groups above.
+    </Callout>
+  );
+
+  const renderImportGroupPanel = (renderPanel) =>
+    activeImportGroup ? renderPanel() : renderNotMemberWarning();
+
   return (
     <div className="h-[calc(100vh-85px)] overflow-y-auto focus:outline-none focus:ring-0">
       <div className="p-4">
-        {state?.user?.groups && (
-          <div className="flex items-center">
-            <span className="text-base mr-4">Select group</span>
-            <GroupSelect />
-          </div>
-        )}
+        <div className="flex items-center">
+          <span className="text-base mr-4">Select group</span>
+          <GroupSelect groups={importGroups} />
+        </div>
       </div>
 
       <div className="p-4 overflow-hidden">
@@ -1051,7 +971,7 @@ const ImporterApp = () => {
             id="Import"
             title="Import"
             icon="upload"
-            panel={loadedTabs.Import ? renderImportPanel() : null}
+            panel={loadedTabs.Import ? renderImportGroupPanel(renderImportPanel) : null}
             className="focus:outline-none focus:ring-0"
           />
 
@@ -1060,7 +980,7 @@ const ImporterApp = () => {
               id="Upload"
               title="Upload"
               icon="cloud-upload"
-              panel={loadedTabs.Upload ? renderUploadPanel() : null}
+              panel={loadedTabs.Upload ? renderImportGroupPanel(renderUploadPanel) : null}
               className="focus:outline-none focus:ring-0"
             />
           )}
@@ -1071,15 +991,11 @@ const ImporterApp = () => {
             icon="dashboard"
             panel={
               loadedTabs.Monitor ? (
-                <MonitorPanel
-                  iframeUrl={iframeUrl}
-                  metabaseError={metabaseError}
-                  setMetabaseError={setMetabaseError}
-                  isAdmin={isAdmin}
-                  metabaseUrl={metabaseUrl}
-                  dashboardError={dashboardError}
-                  retryDashboard={retryDashboard}
-                />
+                metabaseModeEnabled() ? (
+                  <MonitorPanel active={activeTab === "Monitor"} endpoint={state.urls.dashboard_imports} />
+                ) : (
+                  <ImportMonitor active={activeTab === "Monitor"} isAdmin={Boolean(state?.user?.isAdmin)} />
+                )
               ) : null
             }
             className="focus:outline-none focus:ring-0"

@@ -9,6 +9,16 @@ from django.test import RequestFactory
 from omero_biomero import workflow_history as history
 
 
+def member_conn(user=1, group=2, admin=False):
+    """A session of a regular member (or an administrator) in one group."""
+    conn = Mock()
+    conn.getEventContext.return_value = SimpleNamespace(userId=user, groupId=group)
+    conn.isAdmin.return_value = admin
+    conn.getObjects.return_value = []
+    conn.getQueryService.return_value.projection.return_value = []
+    return conn
+
+
 def fixture():
     run = SimpleNamespace(id=uuid4(), user=1, group=2, tasks=[])
     params = {'workflows': ['segment'], 'segment_Version': 'v1',
@@ -113,8 +123,7 @@ def test_detail_checks_owner_before_loading_tasks():
     run.user = 99
     tracker = Mock()
     tracker.repository.get.return_value = run
-    conn = Mock()
-    conn.getEventContext.return_value = SimpleNamespace(userId=1, groupId=2)
+    conn = member_conn()
     with patch.object(history, 'history_tracker') as factory:
         factory.return_value.__enter__.return_value = tracker
         response = history.workflow_history_detail(
@@ -142,8 +151,7 @@ def test_empty_run_can_be_inspected_but_not_restored():
     tracker.recorder.select_events.return_value = []
     tracker.factory.datastore.engine = MagicMock()
     tracker.factory.datastore.engine.connect.return_value.__enter__.return_value.execute.return_value.scalar_one_or_none.return_value = 'FAILED'
-    conn = Mock()
-    conn.getEventContext.return_value = SimpleNamespace(userId=1, groupId=2)
+    conn = member_conn()
     with patch.object(history, 'history_tracker') as factory, patch.object(history, '_outputs', return_value=([], False)):
         factory.return_value.__enter__.return_value = tracker
         response = history.workflow_history_detail(RequestFactory().get('/history/'), workflow_id=run.id, conn=conn)
@@ -166,8 +174,7 @@ def test_list_is_scoped_and_sorted_in_database():
                 start_time=datetime.datetime(2026, 1, day), main_task_name='segment', status='DONE'))
     tracker = Mock()
     tracker.factory.datastore.engine = engine
-    conn = Mock()
-    conn.getEventContext.return_value = SimpleNamespace(userId=1, groupId=2)
+    conn = member_conn()
     with patch.object(history, 'history_tracker') as factory:
         factory.return_value.__enter__.return_value = tracker
         response = history.workflow_history_list(RequestFactory().get('/history/'), conn=conn)
@@ -254,8 +261,7 @@ def test_results_page_rechecks_run_owner():
     run.user = 99
     tracker = Mock()
     tracker.repository.get.return_value = run
-    conn = Mock()
-    conn.getEventContext.return_value = SimpleNamespace(userId=1, groupId=2)
+    conn = member_conn()
     with patch.object(history, 'history_tracker') as factory:
         factory.return_value.__enter__.return_value = tracker
         response = history.workflow_history_outputs(RequestFactory().get('/results/'), workflow_id=run.id, conn=conn)
@@ -269,8 +275,7 @@ def test_results_page_returns_next_results_for_owned_run():
     run.tasks = [uuid4()]
     tracker = Mock()
     tracker.repository.get.side_effect = [run, tasks[0]]
-    conn = Mock()
-    conn.getEventContext.return_value = SimpleNamespace(userId=1, groupId=2)
+    conn = member_conn()
     objects = [{'type': 'Image', 'id': 30, 'name': 'result'}]
     with patch.object(history, 'history_tracker') as factory, \
             patch.object(history, '_outputs', return_value=(objects, False)) as outputs, \
@@ -329,8 +334,7 @@ def test_child_reuse_disables_batching_and_retains_whole_parent_configuration():
     tracker = Mock()
     tracker.factory.datastore.engine = engine
     tracker.repository.get.side_effect = {parent.id: parent, launcher_id: parent_tasks[0], link_id: link}.__getitem__
-    conn = Mock()
-    conn.getEventContext.return_value = SimpleNamespace(userId=1, groupId=2)
+    conn = member_conn()
     config = history.run_configuration(child, child_tasks)
     with patch.object(history, '_inputs', return_value=[{'id': i} for i in [15, 16, 17]]):
         history._batch_context(tracker, child, child_tasks, config, conn)
@@ -376,7 +380,8 @@ def test_replay_existing_event_store_without_creating_tables(tmp_path, monkeypat
     stored_run.add_task(stored_task.id)
     stored_run.complete_workflow()
     writer.save(stored_run, stored_task)
-    history.WorkflowProgressView.__table__.create(writer.factory.datastore.engine)
+    for projection in (history.WorkflowProgressView, history.TaskExecution, history.JobView, history.JobProgressView):
+        projection.__table__.create(writer.factory.datastore.engine)
     before = inspect(writer.factory.datastore.engine).get_table_names()
     monkeypatch.delenv('SQLALCHEMY_URL', raising=False)
     monkeypatch.setenv(url_variable, url)
@@ -386,8 +391,7 @@ def test_replay_existing_event_store_without_creating_tables(tmp_path, monkeypat
             run = reader.repository.get(workflow_id)
             config = history.run_configuration(run, [reader.repository.get(i) for i in run.tasks])
             assert config['form']['diameter'] == 12
-            conn = Mock()
-            conn.getEventContext.return_value = SimpleNamespace(userId=1, groupId=2)
+            conn = member_conn()
             with patch.object(history, 'history_tracker') as factory, patch.object(history, '_inputs', return_value=[]), patch.object(history, '_outputs', return_value=([], False)):
                 factory.return_value.__enter__.return_value = reader
                 response = history.workflow_history_detail(RequestFactory().get('/history/'), workflow_id=workflow_id, conn=conn)
@@ -429,3 +433,40 @@ def test_history_database_precedence(monkeypatch, explicit_env, config_url, expe
     with patch.object(history.SlurmClient, 'load_config', return_value=config), patch.object(history, 'WorkflowTracker') as factory:
         with history.history_tracker():
             assert factory.call_args.kwargs['env']['SQLALCHEMY_URL'] == expected
+
+
+def _runs_listed(session, conn, query=None):
+    """The group IDs of the runs the list answers, for a request with ``session``."""
+    import json
+    from sqlalchemy import create_engine
+    from biomero.database import WorkflowProgressView
+    engine = create_engine('sqlite://')
+    table = WorkflowProgressView.__table__
+    table.create(engine)
+    with engine.begin() as db:
+        for user, group, day in [(1, 2, 1), (1, 3, 2), (1, 3, 3), (99, 3, 4)]:
+            db.execute(table.insert().values(workflow_id=uuid4(), user=user, group=group,
+                start_time=datetime.datetime(2026, 1, day), main_task_name='segment', status='DONE'))
+    tracker = Mock()
+    tracker.factory.datastore.engine = engine
+    request = RequestFactory().get('/history/', query or {})
+    request.session = session
+    with patch.object(history, 'history_tracker') as factory:
+        factory.return_value.__enter__.return_value = tracker
+        response = history.workflow_history_list(request, conn=conn)
+    engine.dispose()
+    return sorted(run['group'] for run in json.loads(response.content)['runs'])
+
+
+def test_list_follows_the_group_picker_not_the_session_group():
+    # The picker sets only the Django session; the OMERO session keeps group 2.
+    assert _runs_listed({'active_group': 3}, member_conn(user=1, group=2)) == [3, 3]
+
+
+def test_list_falls_back_to_the_session_group_without_a_picked_group():
+    assert _runs_listed({}, member_conn(user=1, group=2)) == [2]
+
+
+def test_all_groups_for_an_administrator_ignores_the_picker():
+    conn = member_conn(user=1, group=2, admin=True)
+    assert _runs_listed({'active_group': 3}, conn, {'group': 'all', 'scope': 'all'}) == [2, 3, 3, 3]

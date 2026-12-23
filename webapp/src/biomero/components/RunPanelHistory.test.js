@@ -30,3 +30,13 @@ test("Run history tab uses shared search and inline details without opening a di
   fireEvent.click(screen.getByRole("tab", { name: /Image Workflows/ }));
   expect(screen.queryByRole("region", { name: "Selected run details" })).not.toBeInTheDocument();
 });
+
+test("Reuse settings from Status opens Previous runs on that run and clears the request", async () => {
+  const updateState = jest.fn();
+  useAppContext.mockReturnValue({ state: { workflows: [], user: { active_group_id: 2 }, formData: {}, slurmStatus: "online",
+    reuseRunQuery: "abc" }, updateState, runWorkflowData: jest.fn() });
+  fetchWorkflowHistory.mockResolvedValue({ runs: [], has_more: false });
+  render(<RunPanel />);
+  expect(await screen.findByLabelText("Search previous runs")).toHaveValue("abc");
+  expect(updateState).toHaveBeenCalledWith({ reuseRunQuery: null });
+});

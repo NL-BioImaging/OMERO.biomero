@@ -9,6 +9,7 @@ from django.urls import NoReverseMatch, reverse
 from omeroweb.webclient.decorators import login_required, render_response
 
 from .utils import (
+    get_member_groups,
     get_react_build_file,
     parse_bool_env,
 )
@@ -18,6 +19,51 @@ from .settings import (
 )
 
 logger = logging.getLogger(__name__)
+
+STATUS_DASHBOARD_ENV = "BIOMERO_STATUS_DASHBOARD"
+STATUS_DASHBOARD_NATIVE = "native"
+STATUS_DASHBOARD_METABASE = "metabase"
+# Everything the Metabase embed needs; the mode falls back to native without it.
+METABASE_SETTINGS = (
+    "METABASE_SITE_URL",
+    "METABASE_SECRET_KEY",
+    "METABASE_WORKFLOWS_DB_PAGE_DASHBOARD_ID",
+    "METABASE_IMPORTS_DB_PAGE_DASHBOARD_ID",
+)
+
+
+_WARNED = set()
+
+
+def _warn_once(message):
+    """Log a configuration warning once per process, not on every page render."""
+    if message not in _WARNED:
+        _WARNED.add(message)
+        logger.warning(message)
+
+
+def status_dashboard_mode():
+    """Resolve which monitor the Import > Monitor and Analyze > Status tabs show.
+
+    Unset means native. A site that keeps Metabase as a backup sets
+    ``BIOMERO_STATUS_DASHBOARD=metabase`` (and runs the Metabase container).
+
+    Returns:
+        str: ``"native"`` or ``"metabase"``.
+    """
+    requested = os.environ.get(STATUS_DASHBOARD_ENV, "").strip().lower()
+    if requested not in ("", STATUS_DASHBOARD_NATIVE, STATUS_DASHBOARD_METABASE):
+        _warn_once(f"{STATUS_DASHBOARD_ENV}={requested!r} is not 'native' or 'metabase'; using native")
+        return STATUS_DASHBOARD_NATIVE
+    if requested != STATUS_DASHBOARD_METABASE:
+        logger.debug("Status dashboards: native pages")
+        return STATUS_DASHBOARD_NATIVE
+    missing = [name for name in METABASE_SETTINGS if not os.environ.get(name)]
+    if missing:
+        _warn_once(f"{STATUS_DASHBOARD_ENV}=metabase, but {', '.join(missing)} is not set; using native")
+        return STATUS_DASHBOARD_NATIVE
+    logger.debug("Status dashboards: Metabase embeds")
+    return STATUS_DASHBOARD_METABASE
 
 
 def dashboard_token(conn, dashboard):
@@ -51,6 +97,8 @@ def refresh_dashboard(request, dashboard, conn=None, **kwargs):
         response["Allow"] = "GET"
     elif dashboard not in {"workflows", "imports"}:
         response = JsonResponse({"error": "Unknown dashboard."}, status=404)
+    elif status_dashboard_mode() != STATUS_DASHBOARD_METABASE:
+        response = JsonResponse({"error": "Metabase dashboards are not enabled."}, status=404)
     else:
         try:
             token, expires = dashboard_token(conn, dashboard)
@@ -121,7 +169,9 @@ def biomero(request, conn=None, **kwargs):
     Render the main Biomero page with Metabase integration and user context.
     """
 
-    metabase_site_url = os.environ.get("METABASE_SITE_URL")
+    status_dashboard = status_dashboard_mode()
+    metabase_mode = status_dashboard == STATUS_DASHBOARD_METABASE
+    metabase_site_url = os.environ.get("METABASE_SITE_URL") if metabase_mode else ""
 
     importer_enabled = parse_bool_env(os.environ.get("IMPORTER_ENABLED"), default=True)
     analyzer_enabled = parse_bool_env(os.environ.get("ANALYZER_ENABLED"), default=True)
@@ -138,10 +188,11 @@ def biomero(request, conn=None, **kwargs):
     user_id = current_user.getId()
     is_admin = conn.isAdmin()
 
-    token_monitor_workflows, _ = dashboard_token(conn, "workflows")
-    token_imports, _ = dashboard_token(conn, "imports")
+    token_monitor_workflows = dashboard_token(conn, "workflows")[0] if metabase_mode else ""
+    token_imports = dashboard_token(conn, "imports")[0] if metabase_mode else ""
 
     context = {
+        "status_dashboard": status_dashboard,
         "metabase_site_url": metabase_site_url,
         "metabase_token_monitor_workflows": token_monitor_workflows,
         "metabase_token_imports": token_imports,
@@ -149,6 +200,7 @@ def biomero(request, conn=None, **kwargs):
         "user_name": username,
         "user_id": user_id,
         "is_admin": is_admin,
+        "member_of_groups": get_member_groups(conn),
         "main_js": get_react_build_file("main.js"),
         "main_css": get_react_build_file("main.css"),
         "title": "BIOMERO",

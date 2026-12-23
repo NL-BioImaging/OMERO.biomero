@@ -1,20 +1,30 @@
-import React, { useState, useEffect, useRef } from "react";
-import useDashboard from "../shared/useDashboard";
+import React, { useState, useEffect } from "react";
 import { useAppContext } from "../AppContext";
 import TabContainer from "./components/TabContainer";
 import RunPanel from "./components/RunPanel";
 import GroupSelect from "../shared/components/GroupSelect"; // Add this import
 import SlurmStatusIndicator from "../shared/components/SlurmStatusIndicator";
-import { Tabs, Tab, H4, Tooltip, H6, Button, Callout } from "@blueprintjs/core";
+import { Tabs, Tab, H4, Tooltip, H6, Callout } from "@blueprintjs/core";
 import "@blueprintjs/core/lib/css/blueprint.css";
 import SettingsForm from "./components/SettingsForm";
+import WorkflowStatus from "./components/WorkflowStatus";
+import MetabaseDashboard, { metabaseModeEnabled } from "../shared/components/MetabaseDashboard";
 
-const RunTab = ({ onWorkflowError }) => (
+// Shown instead of the Run panel: workflows run, and import their results, in
+// groups the user is a member of. An administrator can switch the webclient to
+// any group.
+const NotMemberWarning = () => (
+  <Callout intent="warning" icon="warning-sign">
+    You are not a member of the active group, so you cannot run workflows in it. Select one of your groups above.
+  </Callout>
+);
+
+const RunTab = ({ onWorkflowError, isMember }) => (
   <div className="max-h-[calc(100vh-225px)] overflow-y-auto">
     <H4>Run image analysis workflows</H4>
     <div className="flex">
       <div className="w-full p-4 flex-1">
-        <RunPanel onWorkflowError={onWorkflowError} />
+        {isMember ? <RunPanel onWorkflowError={onWorkflowError} /> : <NotMemberWarning />}
       </div>
     </div>
     <H6>
@@ -73,102 +83,26 @@ const AdminPanel = () => {
   );
 };
 
-const StatusPanel = ({
-  iframeUrl,
-  metabaseError,
-  setMetabaseError,
-  isAdmin,
-  metabaseUrl,
-  dashboardError,
-  retryDashboard,
-}) => {
-  const iframeRef = useRef(null);
-
-  useEffect(() => {
-    const iframe = iframeRef.current;
-    if (!iframe) return;
-
-    const onLoad = () => {
-      try {
-        const doc = iframe.contentWindow.document;
-
-        doc.addEventListener("click", (e) => {
-          const a = e.target.closest("a");
-          if (a && a.href) {
-            try {
-              const url = new URL(a.href);
-              if (["localhost", "127.0.0.1"].includes(url.hostname)) {
-                // Metabase behind a reverse proxy can generate absolute localhost
-                // URLs; rewrite them to the current public origin.
-                window.top.location.href =
-                  window.location.origin + url.pathname + url.search + url.hash;
-                e.preventDefault();
-              } else if (url.hostname === window.location.hostname) {
-                window.top.location.href = a.href;
-                e.preventDefault();
-              }
-            } catch (_) {
-              // ignore invalid URLs
-            }
-          }
-        });
-      } catch (err) {
-        console.warn("Could not attach click handler to iframe:", err);
-      }
-    };
-
-    iframe.addEventListener("load", onLoad);
-
-    return () => {
-      iframe.removeEventListener("load", onLoad);
-    };
-  }, [iframeUrl]);
-
-  return (
-    <div className="max-h-[calc(100vh-225px)] overflow-y-auto">
-      <H4>Status</H4>
-      <div className="bp5-form-group">
-        <div className="bp5-form-content">
-          <div className="bp5-form-helper-text">
-            View your active BIOMERO workflow progress, or browse some
-            historical data, here on this dashboard.
-          </div>
-          <div className="bp5-form-helper-text">
-            Tip: When a workflow is <b>DONE</b>, you can find your result images
-            (if any) by pasting the <b>Workflow ID</b> in OMERO's search bar at
-            the top of your screen.
-          </div>
+const MetabaseStatusPanel = ({ active, endpoint }) => (
+  <div className="max-h-[calc(100vh-225px)] overflow-y-auto">
+    <H4>Status</H4>
+    <div className="bp5-form-group">
+      <div className="bp5-form-content">
+        <div className="bp5-form-helper-text">
+          View your active BIOMERO workflow progress, or browse some
+          historical data, here on this dashboard.
+        </div>
+        <div className="bp5-form-helper-text">
+          Tip: When a workflow is <b>DONE</b>, you can find your result images
+          (if any) by pasting the <b>Workflow ID</b> in OMERO's search bar at
+          the top of your screen.
         </div>
       </div>
-      <div className="p-4">
-        {dashboardError && <Callout intent="warning" role="alert">
-          <p>{dashboardError}</p>
-          <Button icon="refresh" onClick={retryDashboard}>Retry monitor</Button>
-        </Callout>}
-        {!metabaseError ? (
-          <iframe
-            title="Metabase dashboard"
-            src={iframeUrl}
-            className="w-full h-[800px]"
-            ref={iframeRef}
-            onError={() => setMetabaseError(true)}
-          />
-        ) : (
-          <div className="error">
-            Error loading Metabase dashboard. Please try refreshing the page.
-          </div>
-        )}
-        {isAdmin && (
-          <div className="mt-4 p-4 bg-blue-50 border border-blue-200 rounded">
-            <a href={metabaseUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:text-blue-800">
-              Click here to access the Metabase interface
-            </a>
-          </div>
-        )}
-      </div>
     </div>
-  );
-};
+    <MetabaseDashboard tokenAttribute="data-metabase-token-monitor-workflows" endpoint={endpoint}
+      active={active} titled={true} />
+  </div>
+);
 
 const BiomeroApp = () => {
   const {
@@ -180,7 +114,6 @@ const BiomeroApp = () => {
     loadWorkflows,
     loadBiomeroConfig,
   } = useAppContext();
-  const [metabaseError, setMetabaseError] = useState(false);
   const [activeTab, setActiveTab] = useState("Run");
   const [workflowError, setWorkflowError] = useState(false);
   const [loadedTabs, setLoadedTabs] = useState({
@@ -223,17 +156,14 @@ const BiomeroApp = () => {
     setWorkflowError(prev => !prev); // Toggle to trigger useEffect
   };
 
-  const metabaseUrl = document
-    .getElementById("root")
-    .getAttribute("data-metabase-url");
-  const metabaseToken = document
-    .getElementById("root")
-    .getAttribute("data-metabase-token-monitor-workflows");
-  const isAdmin =
-    document.getElementById("root").getAttribute("data-is-admin") === "true";
-  const { iframeUrl, error: dashboardError, retry: retryDashboard } = useDashboard(
-    `${metabaseUrl}/embed/dashboard/${metabaseToken}#bordered=true&titled=true&refresh=20`,
-    state.urls.dashboard_workflows, activeTab === "Status",
+  // "Reuse settings" in Status opens the run in Run > Previous runs, where it is restored for review.
+  const reuseRun = workflowId => {
+    updateState({ reuseRunQuery: workflowId });
+    handleTabChange("Run");
+  };
+
+  const isMember = state.user.member_of_groups.some(
+    (group) => group.id === state.user.active_group_id
   );
 
   return (
@@ -243,7 +173,7 @@ const BiomeroApp = () => {
           <div className="flex items-center justify-between">
             <div className="flex items-center">
               <span className="text-base mr-4">Select group</span>
-              <GroupSelect />
+              <GroupSelect groups={state.user.member_of_groups} />
             </div>
             <SlurmStatusIndicator 
               onTabChange={activeTab} 
@@ -268,7 +198,7 @@ const BiomeroApp = () => {
             id="Run"
             title="Run"
             icon="play"
-            panel={loadedTabs.Run ? <RunTab state={state} onWorkflowError={handleWorkflowError} /> : null}
+            panel={loadedTabs.Run ? <RunTab isMember={isMember} onWorkflowError={handleWorkflowError} /> : null}
           />
           <Tab
             id="Status"
@@ -292,15 +222,11 @@ const BiomeroApp = () => {
             icon="dashboard"
             panel={
               loadedTabs.Status ? (
-                <StatusPanel
-                  iframeUrl={iframeUrl}
-                  metabaseError={metabaseError}
-                  setMetabaseError={setMetabaseError}
-                  isAdmin={isAdmin}
-                  metabaseUrl={metabaseUrl}
-                  dashboardError={dashboardError}
-                  retryDashboard={retryDashboard}
-                />
+                metabaseModeEnabled() ? (
+                  <MetabaseStatusPanel active={activeTab === "Status"} endpoint={state.urls.dashboard_workflows} />
+                ) : (
+                  <WorkflowStatus active={activeTab === "Status"} isAdmin={Boolean(state.user.isAdmin)} onReuse={reuseRun} />
+                )
               ) : null
             }
           />

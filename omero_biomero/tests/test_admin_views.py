@@ -247,6 +247,35 @@ class AdminConfigTests(TestCase):
         self.assertNotIn("remove = value", written)
         self.assertNotIn("remove_too", written)
 
+    def test_post_makes_the_analyzer_read_the_workflows_again(self):
+        # A save must drop what the analyzer views parsed, even when the file's
+        # size and time happen to be as before (a same-size version edit).
+        from omero_biomero import analyzer_views
+
+        cfg_path = self._tmpdir / "slurm-config.ini"
+        cfg_path.write_text(
+            "[WORKFLOWS]\nwf = wf_folder\nwf_job = job.sh\n"
+            "wf_repo = https://github.com/org/wf/tree/v1.1.1\n")
+
+        class StubSlurm:
+            @classmethod
+            def get_config_write_path(cls):
+                return str(cfg_path)
+
+        stale = SimpleNamespace(slurm_model_repos={"wf": "old"})
+        analyzer_views._config_cache.update(
+            signature=analyzer_views._config_signature(), config=stale,
+            client=None)
+        self.addCleanup(analyzer_views.invalidate_workflow_config)
+        payload = {"config": {"SLURM": {"keep": "value"}}}
+        with patch("omero_biomero.admin_views.SlurmClient", StubSlurm):
+            resp = _raw_admin_config()(
+                SimpleNamespace(method="POST",
+                                body=json.dumps(payload).encode()),
+                conn=_fake_conn())
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertIsNone(analyzer_views._config_cache["config"])
+
     def test_post_rejects_invalid_explicit_deletion(self):
         cfg_path = Path(self._create_tempfile("[SLURM]\nkeep=value\n"))
 
@@ -644,6 +673,59 @@ class AdminConfigTests(TestCase):
                 parsed.read(ini)
                 self.assertEqual(parsed["SLURM"]["ssh_recovery_timeout"], seconds.strip())
                 self.assertEqual(parsed["SLURM"]["keep"], "value")
+
+    def test_cluster_check_settings_round_trip(self):
+        ini = Path(self._create_tempfile("[SLURM]\nkeep=value\n"))
+        for timeout, interval in (("", ""), ("10", "60"), (" 300 ", "3600"), ("1", "5")):
+            with self.subTest(timeout=timeout, interval=interval):
+                response = self._post_config({"config": {"SLURM": {
+                    "cluster_check_timeout": timeout,
+                    "cluster_check_interval": interval,
+                }}}, ini)
+                self.assertEqual(response.status_code, 200)
+                parsed = configparser.ConfigParser()
+                parsed.read(ini)
+                self.assertEqual(parsed["SLURM"]["cluster_check_timeout"], timeout.strip())
+                self.assertEqual(parsed["SLURM"]["cluster_check_interval"], interval.strip())
+
+    def test_invalid_cluster_check_settings_are_rejected(self):
+        ini = Path(self._create_tempfile("[SLURM]\nkeep=value\n"))
+        before = ini.read_bytes()
+        cases = (("cluster_check_timeout", ("0", "301", "-1", "1.5", "abc", True)),
+                 ("cluster_check_interval", ("4", "3601", "-5", "1e2", "abc", True)))
+        for option, values in cases:
+            for value in values:
+                with self.subTest(option=option, value=value):
+                    response = self._post_config(
+                        {"config": {"SLURM": {option: value}}}, ini)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn(f"SLURM.{option}", json.loads(response.content)["fields"])
+                    self.assertEqual(ini.read_bytes(), before)
+
+    def test_saving_slurm_or_workflow_settings_marks_the_cluster_check_stale(self):
+        for section, values in (("SLURM", {"slurm_data_path": "/data"}),
+                                ("WORKFLOWS", {})):
+            with self.subTest(section=section):
+                ini = Path(self._create_tempfile("[SLURM]\nkeep=value\n"))
+                with patch("omero_biomero.admin_views.cluster_status.mark_stale") as mark:
+                    response = self._post_config({"config": {section: values}}, ini)
+                self.assertEqual(response.status_code, 200)
+                mark.assert_called_once_with()
+
+    def test_saving_other_settings_leaves_the_cluster_check_alone(self):
+        ini = Path(self._create_tempfile("[UI]\nkeep=value\n"))
+        with patch("omero_biomero.admin_views.cluster_status.mark_stale") as mark:
+            response = self._post_config({"config": {"UI": {"keep": "other"}}}, ini)
+        self.assertEqual(response.status_code, 200)
+        mark.assert_not_called()
+
+    def test_failed_save_does_not_mark_the_cluster_check_stale(self):
+        ini = Path(self._create_tempfile("[SLURM]\nkeep=value\n"))
+        with patch("omero_biomero.admin_views.cluster_status.mark_stale") as mark:
+            response = self._post_config({"config": {"SLURM": {
+                "cluster_check_timeout": "0"}}}, ini)
+        self.assertEqual(response.status_code, 400)
+        mark.assert_not_called()
 
     def test_original_pixel_policy_round_trip_without_zarr_input_requirement(self):
         ini = Path(self._create_tempfile("[UI]\nkeep=value\n"))

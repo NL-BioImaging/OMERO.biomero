@@ -850,6 +850,27 @@ class AdminConfigTests(TestCase):
         self._post_config({"config": {"SLURM": {"slurm_data_path": "/other"}}}, ini)
         self.assertEqual(ini.read_bytes(), b"[SLURM]\nslurm_data_path = /other\n")
 
+    def test_absent_option_set_to_its_default_stays_absent(self):
+        # The form shows the default for an option the file lacks; typing it
+        # back is no edit, as a string or a number.
+        before = b"[SLURM]\nslurm_data_path=/data\n"
+        for key, value in (("cluster_check_interval", "60"),
+                           ("cluster_check_interval", " 60 "),
+                           ("cluster_check_timeout", 10),
+                           ("ssh_recovery_timeout", "900")):
+            with self.subTest(key=key, value=value):
+                ini = self._ini_file(before)
+                with self.assertLogs("omero_biomero.admin_views", "INFO") as logs:
+                    self._post_config({"config": {"SLURM": {
+                        "slurm_data_path": "/data", key: value}}}, ini)
+                self.assertEqual(ini.read_bytes(), before)
+                self.assertIn("changed options: none", logs.output[-1])
+
+    def test_absent_option_set_to_another_value_is_written(self):
+        ini = self._ini_file(b"[SLURM]\nslurm_data_path=/data\n")
+        self._post_config({"config": {"SLURM": {"cluster_check_interval": "61"}}}, ini)
+        self.assertIn(b"cluster_check_interval = 61", ini.read_bytes())
+
     def test_empty_derived_ui_lists_are_not_added_to_the_file(self):
         ini = self._ini_file(b"[UI]\nmax_batch_jobs=100\n")
         for value in ("[]", ""):

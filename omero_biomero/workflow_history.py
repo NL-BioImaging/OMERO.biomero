@@ -70,6 +70,9 @@ CANCEL_OUTCOME_MESSAGES = {
 # must not match the success-path "No image results found; nothing was imported".
 FAILURE_REASONS = (
     ('no_image_results', re.compile(r'No image results found to import', re.I)),
+    # The sentence is a contract with biomero-scripts (SUBMISSION_REFUSED_MESSAGE in SLURM_Run_Workflow.py),
+    # recorded when the scheduler refuses the submission: change both together.
+    ('cluster_refused', re.compile(r'The cluster refused the job')),
 )
 # biomero-scripts records these plain sentences in the error of a cancelled run: a Slurm job that ended before
 # the cancel, and an abort during the import of the results. They may follow another sentence (". ").

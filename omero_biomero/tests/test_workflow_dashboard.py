@@ -390,6 +390,9 @@ class WorkflowDetailTests(SimpleTestCase):
         cases = {
             "no images": ("RuntimeError('No image results found to import and no other output was requested')",
                           "no_image_results", []),
+            # The sentence biomero-scripts records when the scheduler refuses the submission (biomero-scripts#188).
+            "cluster refused": ("The cluster refused the job. Ask your administrator to check the workflow's "
+                                "resource settings.", "cluster_refused", []),
             "cancelled": (f"Cancelled by alice: because {marker}. {ended} {stopped}", None, [ended, stopped]),
             "trace": (f"Traceback (most recent call last): File {marker}", None, []),
             "success sentence": ("No image results found; nothing was imported", None, []),

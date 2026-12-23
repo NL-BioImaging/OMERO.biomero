@@ -137,6 +137,31 @@ const RunPanel = ({ onWorkflowError }) => {
 
   // Helper to get workflow-specific intent and info
   const getWorkflowStatus = (workflowName) => {
+    // Without a descriptor no form can be built, whatever the cluster says
+    const failed = state.workflows?.find(w => w.name === workflowName)?.metadataError;
+    if (failed) {
+      return {
+        intent: Intent.WARNING,
+        icon: "warning-sign",
+        message: failed,
+        showTag: true,
+        tagText: "Description unavailable",
+        ready: false
+      };
+    }
+
+    // No answer yet: not clickable, but the tag keeps the card height stable
+    if (!state.slurmStatus) {
+      return {
+        intent: Intent.NONE,
+        icon: "time",
+        message: "Checking availability on the Slurm cluster",
+        showTag: true,
+        tagText: "Checking",
+        ready: false
+      };
+    }
+
     const isOnline = state.slurmStatus === "online";
     const hasVersions = workflowVersions[workflowName];
     const hasValidVersion = hasVersions && hasVersions.latest_version && hasVersions.latest_version.trim() !== "";
@@ -147,7 +172,8 @@ const RunPanel = ({ onWorkflowError }) => {
         icon: "error",
         message: "SLURM cluster offline",
         showTag: true,
-        tagText: "Offline"
+        tagText: "Offline",
+        ready: false
       };
     }
     
@@ -157,7 +183,8 @@ const RunPanel = ({ onWorkflowError }) => {
         icon: "warning-sign", 
         message: "Workflow not installed on SLURM cluster",
         showTag: true,
-        tagText: "Not Available"
+        tagText: "Not Available",
+        ready: false
       };
     }
     
@@ -166,7 +193,8 @@ const RunPanel = ({ onWorkflowError }) => {
       icon: "tag",
       message: `Available versions: ${hasVersions.available_versions.join(', ')}`,
       showTag: true,
-      tagText: hasVersions.latest_version
+      tagText: hasVersions.latest_version,
+      ready: true
     };
   };
 
@@ -299,6 +327,14 @@ const RunPanel = ({ onWorkflowError }) => {
     }
   }, [isImporterEnabled, activeWorkflowTab]);
 
+  // Analyze > Status hands over a run to reuse: show it in Previous runs.
+  useEffect(() => {
+    if (!state.reuseRunQuery) return;
+    setActiveWorkflowTab("history");
+    setSearchTerm(state.reuseRunQuery);
+    updateState({ reuseRunQuery: null });
+  }, [state.reuseRunQuery, updateState]);
+
   // Handle workflow click
   const handleWorkflowClick = (workflow) => {
     setDialogRevision(value => value + 1);
@@ -322,6 +358,9 @@ const RunPanel = ({ onWorkflowError }) => {
 
   const applyHistory = (detail, selection) => {
     const workflow = state.workflows?.find(item => item.name === detail.workflow_name);
+    if (workflow && !workflow.metadata) {
+      throw new Error("This workflow's description could not be loaded, so the run cannot be reused now.");
+    }
     const { form, warnings } = prepareHistoryRun(detail, workflow,
       workflowVersions[detail.workflow_name], selection);
     if (!isWorkflowAvailableInTab(getModesForWorkflow(detail.workflow_name), form.workflowMode, isImporterEnabled)) {
@@ -499,12 +538,13 @@ const RunPanel = ({ onWorkflowError }) => {
           <PreviousRuns key={`${state.user?.active_group_id}:${searchTerm}`} searchQuery={searchTerm} onWorkflowFilter={setSearchTerm}
             workflows={state.workflows} onApply={applyHistory} onTotal={setHistoryCount} />
         ) : filteredWorkflows?.length > 0 ? (
-          // Only render grid after SLURM status is determined to prevent height jumping
-          state.slurmStatus ? (
+          // The grid is drawn as soon as the workflows are loaded; each card shows
+          // a "Checking" tag until the Slurm status answers (same card height)
+          (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {filteredWorkflows.map((workflow) => {
                 const workflowStatus = getWorkflowStatus(workflow.name);
-                const isReady = workflowStatus.intent === Intent.NONE;
+                const isReady = workflowStatus.ready;
                 
                 const cardContent = (
                   <Card
@@ -618,65 +658,24 @@ const RunPanel = ({ onWorkflowError }) => {
               );
             })}
           </div>
-        ) : (
-          <Card
-            elevation={Elevation.ONE}
-            className="flex flex-col items-center justify-center p-6 text-center"
-          >
-            {!state.workflows ? (
-              // Still loading workflows from server
-              <>
-                <Spinner intent="primary" size={SpinnerSize.SMALL} />
-                <p className="text-sm bp5-text-muted mt-4">Loading workflows...</p>
-              </>
-            ) : !state.slurmStatus ? (
-              // Workflows loaded but SLURM status still checking
-              <>
-                <Spinner intent="primary" size={SpinnerSize.SMALL} />
-                <p className="text-sm bp5-text-muted mt-4">Checking workflow availability...</p>
-              </>
-            ) : (
-              // Workflows loaded but no results match current filters
-              <>
-                <Icon icon="search" size={40} color="#718096" />
-                <H6 className="mt-4 bp5-text-muted">No workflows found</H6>
-                <p className="text-sm bp5-text-muted">
-                  {searchTerm ? 
-                    `No workflows match "${searchTerm}" in the ${activeWorkflowTab} category.` :
-                    `No ${activeWorkflowTab} workflows have been configured yet.`
-                  }
-                </p>
-                {searchTerm && (
-                  <Button 
-                    minimal 
-                    intent="primary" 
-                    onClick={() => setSearchTerm("")}
-                    className="mt-2"
-                  >
-                    Clear search
-                  </Button>
-                )}
-              </>
-            )}
-          </Card>
-        )
+          )
         ) : (
           // No workflows found after filtering
           <Card
             elevation={Elevation.ONE}
             className="flex flex-col items-center justify-center p-6 text-center"
           >
-            {!state.workflows ? (
+            {!state.workflows && state.workflowsError ? (
+              <>
+                <Icon icon="error" size={40} intent="danger" />
+                <H6 className="mt-4 bp5-text-muted">Workflows could not be loaded</H6>
+                <p className="text-sm bp5-text-muted">{state.workflowsError}</p>
+              </>
+            ) : !state.workflows ? (
               // Still loading workflows from server
               <>
                 <Spinner intent="primary" size={SpinnerSize.SMALL} />
                 <p className="text-sm bp5-text-muted mt-4">Loading workflows...</p>
-              </>
-            ) : !state.slurmStatus ? (
-              // Workflows loaded but SLURM status still checking - don't show "no workflows" yet
-              <>
-                <Spinner intent="primary" size={SpinnerSize.SMALL} />
-                <p className="text-sm bp5-text-muted mt-4">Checking workflow availability...</p>
               </>
             ) : (
               // SLURM checked and truly no workflows match filters

@@ -20,6 +20,9 @@ export default function WorkflowConfiguration({ onNavigationBlockedChange }) {
     if (detail.workflow_name !== workflow.name) {
       throw new Error("Choose a previous run of this workflow.");
     }
+    if (!workflow.metadata) {
+      throw new Error("This workflow's description could not be loaded, so the run cannot be reused now.");
+    }
     const { form, warnings } = prepareHistoryRun(detail, workflow,
       state.workflowVersions?.[workflow.name], selection);
     const parameters = Object.fromEntries(Object.entries(form).filter(([key]) =>

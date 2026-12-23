@@ -247,6 +247,35 @@ class AdminConfigTests(TestCase):
         self.assertNotIn("remove = value", written)
         self.assertNotIn("remove_too", written)
 
+    def test_post_makes_the_analyzer_read_the_workflows_again(self):
+        # A save must drop what the analyzer views parsed, even when the file's
+        # size and time happen to be as before (a same-size version edit).
+        from omero_biomero import analyzer_views
+
+        cfg_path = self._tmpdir / "slurm-config.ini"
+        cfg_path.write_text(
+            "[WORKFLOWS]\nwf = wf_folder\nwf_job = job.sh\n"
+            "wf_repo = https://github.com/org/wf/tree/v1.1.1\n")
+
+        class StubSlurm:
+            @classmethod
+            def get_config_write_path(cls):
+                return str(cfg_path)
+
+        stale = SimpleNamespace(slurm_model_repos={"wf": "old"})
+        analyzer_views._config_cache.update(
+            signature=analyzer_views._config_signature(), config=stale,
+            client=None)
+        self.addCleanup(analyzer_views.invalidate_workflow_config)
+        payload = {"config": {"SLURM": {"keep": "value"}}}
+        with patch("omero_biomero.admin_views.SlurmClient", StubSlurm):
+            resp = _raw_admin_config()(
+                SimpleNamespace(method="POST",
+                                body=json.dumps(payload).encode()),
+                conn=_fake_conn())
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertIsNone(analyzer_views._config_cache["config"])
+
     def test_post_rejects_invalid_explicit_deletion(self):
         cfg_path = Path(self._create_tempfile("[SLURM]\nkeep=value\n"))
 
@@ -644,6 +673,19 @@ class AdminConfigTests(TestCase):
                 parsed.read(ini)
                 self.assertEqual(parsed["SLURM"]["ssh_recovery_timeout"], seconds.strip())
                 self.assertEqual(parsed["SLURM"]["keep"], "value")
+
+    def test_descriptor_lookup_timeout_accepts_seconds_or_blank_and_rejects_the_rest(self):
+        for seconds, accepted in (("", True), ("5", True), ("60", True), ("0", False),
+                                  ("61", False), ("1.5", False), ("slow", False)):
+            with self.subTest(seconds=seconds):
+                ini = Path(self._create_tempfile("[UI]\nkeep=value\n"))
+                before = ini.read_bytes()
+                response = self._post_config({"config": {"UI": {
+                    "descriptor_lookup_timeout": seconds}}}, ini)
+                self.assertEqual(response.status_code, 200 if accepted else 400)
+                if not accepted:
+                    self.assertIn("UI.descriptor_lookup_timeout", json.loads(response.content)["fields"])
+                    self.assertEqual(ini.read_bytes(), before)
 
     def test_original_pixel_policy_round_trip_without_zarr_input_requirement(self):
         ini = Path(self._create_tempfile("[UI]\nkeep=value\n"))

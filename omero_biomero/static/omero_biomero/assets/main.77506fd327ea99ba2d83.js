@@ -1,2 +1,0 @@
-"use strict";(globalThis.webpackChunkwebapp||=[]).push([[860],{6535(n,t,a){a.r(t),a.d(t,{IconSvgPaths16:()=>e,IconSvgPaths20:()=>o,getIconPaths:()=>s,iconNameToPathsRecordKey:()=>h});var c=a(5721),e=a(4860),o=a(159),r=a(9058);function s(n,t){var a=(0,c.fL)(n);return t===r.l.STANDARD?e[a]:o[a]}function h(n){return(0,c.fL)(n)}}}]);
-//# sourceMappingURL=main.77506fd327ea99ba2d83.js.map

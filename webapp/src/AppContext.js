@@ -47,6 +47,7 @@ const MAX_INPUT_IDS_SHOWN = 20;
 // Workflow descriptors loaded at once: the browser opens six connections per
 // host and OMERO.web runs five workers by default; the rest stay free.
 const WORKFLOW_METADATA_CONCURRENCY = 3;
+const WORKFLOW_METADATA_FAILED = "The workflow description could not be loaded.";
 
 
 export const WorkflowSubmitToast = ({
@@ -467,24 +468,39 @@ export const AppProvider = ({ children }) => {
   const loadWorkflows = async () => {
     setLoading(true);
     setError(null);
+    updateState({ workflowsError: null });
     try {
       const response = await fetchWorkflows(); // Fetch workflows (list of names)
       const workflows = response?.workflows || [];
 
       // Fetch metadata for each workflow (includes githubUrl)
       // A few at a time, so the page the user opens next is not queued
-      // behind all of them.
+      // behind all of them. Each workflow settles on its own: one descriptor
+      // that cannot be read must not hide the others.
       const metadata = await mapWithLimit(
         workflows,
         WORKFLOW_METADATA_CONCURRENCY,
-        (workflow) => fetchWorkflowMetadata(workflow)
+        (workflow) =>
+          fetchWorkflowMetadata(workflow).catch((err) => {
+            const reason = err?.response?.data?.error;
+            return {
+              metadataError:
+                typeof reason === "string" && reason
+                  ? reason
+                  : WORKFLOW_METADATA_FAILED,
+            };
+          })
       );
 
       // Prepare the metadata including GitHub URL per workflow
       const workflowsWithMetadata = workflows.map((workflow, index) => ({
         name: workflow,
-        description: metadata[index]?.description || "No description available",
-        metadata: metadata[index],
+        description:
+          metadata[index]?.metadataError ||
+          metadata[index]?.description ||
+          "No description available",
+        metadata: metadata[index]?.metadataError ? null : metadata[index],
+        metadataError: metadata[index]?.metadataError || null,
         githubUrl: metadata[index]?.githubUrl || null,
         // The admin's CPU/GPU policy; absent when the server does not send it.
         computeOptions: response?.computeOptions?.[workflow],
@@ -494,6 +510,11 @@ export const AppProvider = ({ children }) => {
         workflows: workflowsWithMetadata,
       });
     } catch (err) {
+      const reason = err?.response?.data?.error;
+      updateState({
+        workflowsError:
+          typeof reason === "string" && reason ? reason : err.message,
+      });
       setError(err.message);
     } finally {
       setLoading(false);

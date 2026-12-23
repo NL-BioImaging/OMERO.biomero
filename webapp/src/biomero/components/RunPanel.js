@@ -137,6 +137,19 @@ const RunPanel = ({ onWorkflowError }) => {
 
   // Helper to get workflow-specific intent and info
   const getWorkflowStatus = (workflowName) => {
+    // Without a descriptor no form can be built, whatever the cluster says
+    const failed = state.workflows?.find(w => w.name === workflowName)?.metadataError;
+    if (failed) {
+      return {
+        intent: Intent.WARNING,
+        icon: "warning-sign",
+        message: failed,
+        showTag: true,
+        tagText: "Description unavailable",
+        ready: false
+      };
+    }
+
     // No answer yet: not clickable, but the tag keeps the card height stable
     if (!state.slurmStatus) {
       return {
@@ -345,6 +358,9 @@ const RunPanel = ({ onWorkflowError }) => {
 
   const applyHistory = (detail, selection) => {
     const workflow = state.workflows?.find(item => item.name === detail.workflow_name);
+    if (workflow && !workflow.metadata) {
+      throw new Error("This workflow's description could not be loaded, so the run cannot be reused now.");
+    }
     const { form, warnings } = prepareHistoryRun(detail, workflow,
       workflowVersions[detail.workflow_name], selection);
     if (!isWorkflowAvailableInTab(getModesForWorkflow(detail.workflow_name), form.workflowMode, isImporterEnabled)) {
@@ -649,7 +665,13 @@ const RunPanel = ({ onWorkflowError }) => {
             elevation={Elevation.ONE}
             className="flex flex-col items-center justify-center p-6 text-center"
           >
-            {!state.workflows ? (
+            {!state.workflows && state.workflowsError ? (
+              <>
+                <Icon icon="error" size={40} intent="danger" />
+                <H6 className="mt-4 bp5-text-muted">Workflows could not be loaded</H6>
+                <p className="text-sm bp5-text-muted">{state.workflowsError}</p>
+              </>
+            ) : !state.workflows ? (
               // Still loading workflows from server
               <>
                 <Spinner intent="primary" size={SpinnerSize.SMALL} />

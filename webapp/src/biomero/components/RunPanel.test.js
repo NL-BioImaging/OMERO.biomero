@@ -7,6 +7,9 @@ import { useAppContext } from "../../AppContext";
 jest.mock("../../AppContext", () => ({ useAppContext: jest.fn() }));
 jest.mock("../../apiService", () => ({ fetchWorkflowHistory: jest.fn(), fetchWorkflowHistoryDetail: jest.fn() }));
 
+let mockOnApply;
+jest.mock("./PreviousRuns", () => (props) => { mockOnApply = props.onApply; return null; });
+
 global.ResizeObserver = class { observe() {} disconnect() {} };
 
 const workflows = [
@@ -90,4 +93,51 @@ test("no workflows in the tab shows No workflows found without waiting for the s
   render(<RunPanel />);
   expect(screen.getByText("No workflows found")).toBeInTheDocument();
   expect(screen.queryByText("Checking workflow availability...")).not.toBeInTheDocument();
+});
+
+const withFailed = [
+  { name: "cellpose", description: "Segment cells", metadata: {} },
+  { name: "broken", description: "Repository not found", metadata: null,
+    metadataError: "Repository not found" },
+];
+
+test("a workflow whose descriptor failed is tagged, explained and does not open; the others do", () => {
+  const updateState = mockState({ workflows: withFailed, slurmStatus: "online",
+    workflowVersions: { ...versions, broken: { latest_version: "v1", available_versions: ["v1"] } } });
+  render(<RunPanel />);
+  expect(screen.getByText("Description unavailable")).toBeInTheDocument();
+  expect(screen.getByText("Repository not found")).toBeInTheDocument();
+  expect(screen.getByText("v1.2")).toBeInTheDocument();
+  fireEvent.click(card("Broken"));
+  expect(clickedWorkflow(updateState)).toBeUndefined();
+  fireEvent.click(card("Cellpose"));
+  expect(clickedWorkflow(updateState)[0].selectedWorkflow.name).toBe("cellpose");
+});
+
+test("a failed descriptor wins over Checking and Offline", () => {
+  mockState({ workflows: withFailed, slurmStatus: undefined });
+  const { unmount } = render(<RunPanel />);
+  expect(screen.getByText("Description unavailable")).toBeInTheDocument();
+  expect(screen.getAllByText("Checking")).toHaveLength(1);
+  unmount();
+  mockState({ workflows: withFailed, slurmStatus: "offline" });
+  render(<RunPanel />);
+  expect(screen.getByText("Description unavailable")).toBeInTheDocument();
+  expect(screen.getAllByText("Offline")).toHaveLength(1);
+});
+
+test("a failed list request shows the error instead of the spinner", () => {
+  mockState({ workflows: undefined, workflowsError: "OMERO is down" });
+  render(<RunPanel />);
+  expect(screen.getByText("OMERO is down")).toBeInTheDocument();
+  expect(screen.queryByText("Loading workflows...")).not.toBeInTheDocument();
+});
+
+test("reusing a run of a workflow whose descriptor failed gives a message instead of throwing in the form", () => {
+  const updateState = mockState({ workflows: withFailed, slurmStatus: "online" });
+  render(<RunPanel />);
+  fireEvent.click(screen.getByRole("tab", { name: /Previous runs/ }));
+  expect(() => mockOnApply({ workflow_name: "broken", inputs: [] }, null))
+    .toThrow("description could not be loaded, so the run cannot be reused now");
+  expect(clickedWorkflow(updateState)).toBeUndefined();
 });

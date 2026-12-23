@@ -15,7 +15,7 @@ from biomero_importer.utils.ingest_tracker import (
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 from omeroweb.webclient.decorators import login_required
-from sqlalchemy import func, or_, select
+from sqlalchemy import false, func, or_, select
 
 from .importer_views import initialize_biomero_importer
 from .settings import UPLOADER_DESTINATION_DIR
@@ -95,7 +95,8 @@ def _scope_conditions(table, filters, context, group_name):
     elif filters.user:
         conditions.append(table.c.user_name == filters.user)
     if not filters.all_groups:
-        conditions.append(table.c.group_name == group_name)
+        # A picked group that cannot be resolved matches no order.
+        conditions.append(table.c.group_name == group_name if group_name is not None else false())
     return conditions
 
 

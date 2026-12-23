@@ -11,6 +11,15 @@ UI_ALLOW_DANGEROUS_JOBS = "allow_dangerous_jobs"
 # [UI] seconds the web waits for a workflow descriptor from GitHub; blank = default.
 UI_DESCRIPTOR_LOOKUP_TIMEOUT = "descriptor_lookup_timeout"
 MAX_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS = 60
+# [UI] workflow lists the settings form derives; an empty one is not written to
+# a file that does not have it yet.
+UI_DERIVED_LIST_KEYS = (
+    "plate_workflows",
+    "zarr_workflows",
+    "dual_mode_workflows",
+    "zarr_v3_workflows",
+    "original_pixels_not_required_workflows",
+)
 # [SLURM] cluster check settings of biomero: option -> (min, max, label).
 # The same ranges biomero applies; the check itself clamps out-of-range values.
 CLUSTER_CHECK_LIMITS = {

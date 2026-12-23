@@ -1790,8 +1790,10 @@ class RunGroupTests(TestCase):
                    return_value=False), self.assertLogs(
                 "omero_biomero.analyzer_views", "ERROR"):
             response = _raw("run_workflow_script")(request, conn=conn)
-        self.assertGreaterEqual(response.status_code, 400)
-        self.assertNotIn("secret", response.content.decode())
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(json.loads(response.content)["error"], (
+            "The workflow could not be started in the selected group."))
+        conn.setGroupForSession.assert_called_once_with(3)
         svc.runScript.assert_not_called()
 
     def test_switch_that_does_not_take_effect_answers_a_fixed_sentence(self):

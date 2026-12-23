@@ -7,7 +7,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import BiomeroApp from "./BiomeroApp";
 
 const mockUpdateState = jest.fn();
-const mockState = { user: { isAdmin: false, groups: [] }, urls: {}, scripts: [] };
+const mockState = { user: { isAdmin: false, groups: [], member_of_groups: [] }, urls: {}, scripts: [] };
 jest.mock("../AppContext", () => ({
   useAppContext: () => ({
     state: mockState,
@@ -59,7 +59,7 @@ describe("groups the user is a member of", () => {
     };
   };
   afterEach(() => {
-    mockState.user = { isAdmin: false, groups: [] };
+    mockState.user = { isAdmin: false, groups: [], member_of_groups: [] };
     mockGroupSelect.mockClear();
   });
 

@@ -162,10 +162,9 @@ const BiomeroApp = () => {
     handleTabChange("Run");
   };
 
-  // Without the group list (older page) there is nothing to check against.
-  const memberGroups = state.user.member_of_groups;
-  const isMember = !Array.isArray(memberGroups)
-    || memberGroups.some((group) => group.id === state.user.active_group_id);
+  const isMember = state.user.member_of_groups.some(
+    (group) => group.id === state.user.active_group_id
+  );
 
   return (
     <div>

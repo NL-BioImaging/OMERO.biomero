@@ -27,7 +27,7 @@ from .config_validation import (
     MAX_DESCRIPTOR_LOOKUP_TIMEOUT_SECONDS, UI_ALLOW_DANGEROUS_JOBS,
     UI_DESCRIPTOR_LOOKUP_TIMEOUT, UI_MAX_BATCH_JOBS, valid_repository,
 )
-from .utils import internal_error_response, parse_bool_env
+from .utils import get_member_groups, internal_error_response, parse_bool_env
 
 logger = logging.getLogger(__name__)
 
@@ -281,81 +281,44 @@ def run_workflow_script(request, conn=None, **kwargs):
             return JsonResponse({"error": batch_error}, status=400)
         script_name = constants.RUN_WF_BATCHED_SCRIPT if batch_enabled else constants.RUN_WF_SCRIPT
         
-        # Extract and use the active group ID if provided from the frontend
+        # The group the run starts in: the one the web page sends, else the
+        # session's current group. Both must be groups the user is a member of
+        # (an administrator can switch to any group, but results can only be
+        # imported into a group of which the user is a member).
         active_group_id = params.pop("active_group_id", None)
-        
-        # Get the current user's username and available groups for debugging
-        current_user = conn.getUser()
-        username = current_user.getName()
-        
-        # Use group switching approach similar to BIOMERO.importer
+        if active_group_id is not None and (
+                type(active_group_id) is not int):
+            return JsonResponse(
+                {"error": "The selected group is not valid."}, status=400)
+        group_id = (active_group_id if active_group_id is not None
+                    else conn.getEventContext().groupId)
+        if group_id not in {g["id"] for g in get_member_groups(conn)}:
+            logger.info(
+                f"Refused a start of {workflow_name} in group {group_id}: "
+                f"user {conn.getUserId()} is not a member")
+            return JsonResponse({"error": (
+                "You are not a member of the selected group, so you cannot "
+                "run workflows in it. Select one of your groups.")},
+                status=403)
+
         if active_group_id is not None:
-            logger.info(
-                f"Switching to group {active_group_id} for user {username} "
-                f"in workflow {workflow_name}"
-            )
-            
-            # Use the same approach as BIOMERO.importer: switch to group
-            # This ensures OMERO script runs with correct group permissions
+            # The script runs in the session's group: switch to the chosen one.
             try:
-                # First, try to set the group directly if the user has access
                 conn.setGroupForSession(active_group_id)
-                
-                # Verify the group switch was successful
-                current_group = conn.getEventContext().groupId
-                if current_group != active_group_id:
-                    logger.warning(
-                        f"Group switch may not have taken effect. "
-                        f"Expected: {active_group_id}, Current: {current_group}"
-                    )
-                else:
-                    logger.info(
-                        f"Successfully switched to group {active_group_id} "
-                        f"for workflow {workflow_name}"
-                    )
-                
-            except Exception as group_error:
+            except Exception:
+                return internal_error_response(
+                    logger, "Switching the group for a workflow start",
+                    "The workflow could not be started in the selected group.",
+                    conn, status=403)
+            if conn.getEventContext().groupId != active_group_id:
                 logger.error(
-                    f"Failed to switch to group {active_group_id}: "
-                    f"{group_error}"
-                )
-                return JsonResponse({
-                    "error": f"Cannot access group {active_group_id}. "
-                             "Check group permissions."
-                }, status=403)
-        else:
-            # Log when no group is specified (uses default)
-            current_group = conn.getEventContext().groupId
-            logger.info(
-                f"No group specified for workflow {workflow_name}, "
-                f"using current group {current_group}"
-            )
+                    f"Group switch to {active_group_id} did not take effect")
+                return JsonResponse({"error": (
+                    "The workflow could not be started in the selected "
+                    "group.")}, status=500)
 
         # Apply BIOMERO's type conversion logic
         params = prepare_workflow_parameters(workflow_name, params)
-
-        # Verify group context before running script
-        current_context = conn.getEventContext()
-        current_group_id = current_context.groupId
-        current_user_id = current_context.userId
-        
-        logger.info(
-            f"BIOMERO GROUP DEBUG: About to run script {script_name} "
-            f"for workflow {workflow_name} "
-            f"with user {current_user_id} in group {current_group_id}. "
-            f"Originally requested group: {active_group_id}"
-        )
-        
-        if active_group_id and current_group_id != active_group_id:
-            logger.error(
-                f"Group context mismatch! Expected: {active_group_id}, "
-                f"Actual: {current_group_id}"
-            )
-            return JsonResponse({
-                "error": f"Group context failed to switch to "
-                         f"{active_group_id}. "
-                         f"Currently in group {current_group_id}."
-            }, status=500)
 
         # Connect to OMERO Script Service
         svc = conn.getScriptService()

@@ -17,13 +17,13 @@ from biomero_importer.utils.ingest_tracker import (
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 from omeroweb.webclient.decorators import login_required
-from sqlalchemy import func, or_, select
+from sqlalchemy import false, func, or_, select
 
 from .importer_views import initialize_biomero_importer
 from .settings import IMPORTER_LOGS_PATH, UPLOADER_DESTINATION_DIR
 from .utils import (
     HistoryParameterError, history_date_clause, log_folder, log_lines_for_run, matching_log_files,
-    parse_history_filters, read_log_tail,
+    parse_history_filters, read_log_tail, web_active_group,
 )
 from .workflow_history import _utc_timestamp
 
@@ -117,7 +117,17 @@ def _destination(destination_type, destination_id):
     return None
 
 
-def _scope_conditions(table, filters, context):
+def _active_group_name(request, conn):
+    """The name of the group picked in the group picker; the orders record the name."""
+    context = conn.getEventContext()
+    group_id = web_active_group(request, conn)
+    if group_id == context.groupId:
+        return context.groupName
+    group = conn.getObject("ExperimenterGroup", group_id)
+    return group.getName() if group is not None else None
+
+
+def _scope_conditions(table, filters, context, group_name):
     """Conditions that hold for every row of an order: whose it is and in which group."""
     conditions = []
     if not filters.all_users:
@@ -125,11 +135,12 @@ def _scope_conditions(table, filters, context):
     elif filters.user:
         conditions.append(table.c.user_name == filters.user)
     if not filters.all_groups:
-        conditions.append(table.c.group_name == context.groupName)
+        # A picked group that cannot be resolved matches no order.
+        conditions.append(table.c.group_name == group_name if group_name is not None else false())
     return conditions
 
 
-def _latest_orders(filters, context):
+def _latest_orders(filters, context, group_name):
     """One row per order UUID: its latest stage, with the time of its first stage."""
     table = IngestionTracking.__table__
     by_order = {"partition_by": table.c.uuid}
@@ -137,7 +148,7 @@ def _latest_orders(filters, context):
         table,
         func.row_number().over(order_by=(table.c.timestamp.desc(), table.c.id.desc()), **by_order).label("position"),
         func.min(table.c.timestamp).over(**by_order).label("first_timestamp"),
-    ).where(*_scope_conditions(table, filters, context)).subquery()
+    ).where(*_scope_conditions(table, filters, context, group_name)).subquery()
     latest = select(ranked).where(ranked.c.position == 1)
     date_clause = history_date_clause(ranked.c.timestamp, filters)
     if date_clause is not None:
@@ -159,7 +170,7 @@ def import_history_list(request, conn=None, **kwargs):
     except HistoryParameterError as exc:
         return JsonResponse({"error": str(exc)}, status=exc.status)
     try:
-        ranked, latest = _latest_orders(filters, conn.getEventContext())
+        ranked, latest = _latest_orders(filters, conn.getEventContext(), _active_group_name(request, conn))
         count = select(func.count()).select_from(latest.subquery())
         page = latest.order_by(ranked.c.timestamp.desc(), ranked.c.uuid.desc()).offset(filters.offset).limit(filters.limit + 1)
         with _tracking_engine().connect() as db:

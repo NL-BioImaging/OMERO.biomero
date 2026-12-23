@@ -4,18 +4,27 @@ import TabContainer from "./components/TabContainer";
 import RunPanel from "./components/RunPanel";
 import GroupSelect from "../shared/components/GroupSelect"; // Add this import
 import SlurmStatusIndicator from "../shared/components/SlurmStatusIndicator";
-import { Tabs, Tab, H4, Tooltip, H6 } from "@blueprintjs/core";
+import { Tabs, Tab, H4, Tooltip, H6, Callout } from "@blueprintjs/core";
 import "@blueprintjs/core/lib/css/blueprint.css";
 import SettingsForm from "./components/SettingsForm";
 import WorkflowStatus from "./components/WorkflowStatus";
 import MetabaseDashboard, { metabaseModeEnabled } from "../shared/components/MetabaseDashboard";
 
-const RunTab = ({ onWorkflowError }) => (
+// Shown instead of the Run panel: workflows run, and import their results, in
+// groups the user is a member of. An administrator can switch the webclient to
+// any group.
+const NotMemberWarning = () => (
+  <Callout intent="warning" icon="warning-sign">
+    You are not a member of the active group, so you cannot run workflows in it. Select one of your groups above.
+  </Callout>
+);
+
+const RunTab = ({ onWorkflowError, isMember }) => (
   <div className="max-h-[calc(100vh-225px)] overflow-y-auto">
     <H4>Run image analysis workflows</H4>
     <div className="flex">
       <div className="w-full p-4 flex-1">
-        <RunPanel onWorkflowError={onWorkflowError} />
+        {isMember ? <RunPanel onWorkflowError={onWorkflowError} /> : <NotMemberWarning />}
       </div>
     </div>
     <H6>
@@ -153,6 +162,10 @@ const BiomeroApp = () => {
     handleTabChange("Run");
   };
 
+  const isMember = state.user.member_of_groups.some(
+    (group) => group.id === state.user.active_group_id
+  );
+
   return (
     <div>
       <div className="p-4">
@@ -160,7 +173,7 @@ const BiomeroApp = () => {
           <div className="flex items-center justify-between">
             <div className="flex items-center">
               <span className="text-base mr-4">Select group</span>
-              <GroupSelect />
+              <GroupSelect groups={state.user.member_of_groups} />
             </div>
             <SlurmStatusIndicator 
               onTabChange={activeTab} 
@@ -185,7 +198,7 @@ const BiomeroApp = () => {
             id="Run"
             title="Run"
             icon="play"
-            panel={loadedTabs.Run ? <RunTab state={state} onWorkflowError={handleWorkflowError} /> : null}
+            panel={loadedTabs.Run ? <RunTab isMember={isMember} onWorkflowError={handleWorkflowError} /> : null}
           />
           <Tab
             id="Status"

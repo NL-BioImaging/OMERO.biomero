@@ -371,6 +371,20 @@ def get_member_groups(conn: "BlitzGateway") -> list[dict]:
     return sorted(member_groups, key=lambda group: group["name"].lower())
 
 
+def web_active_group(request, conn) -> int:
+    """The group selected in the group picker of the webclient.
+
+    The picker only sets ``active_group`` on the Django session; the OMERO
+    session keeps the group of the last call that switched it. Without a
+    picked group (a fresh login), use the OMERO session's group.
+    """
+    picked = getattr(request, "session", {}).get("active_group")
+    try:
+        return int(picked)
+    except (TypeError, ValueError):
+        return conn.getEventContext().groupId
+
+
 def get_group_folder_path(
     group_id, base_dir=None, group_mappings_file_path=None, config_file_path=None
 ):

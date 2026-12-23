@@ -121,6 +121,29 @@ class ImportHistoryTests(SimpleTestCase):
         self.assertEqual([o["uuid"] for o in self.list()[1]["imports"]], [mine])
         self.assertEqual({o["uuid"] for o in self.list({"group": "all"})[1]["imports"]}, {mine, other_group})
 
+    def test_list_follows_the_group_picker_not_the_session_group(self):
+        # The picker sets only the Django session; the OMERO session keeps group 2 ("lab").
+        moment = datetime.datetime(2026, 12, 1, tzinfo=UTC)
+        in_lab, in_other = str(uuid4()), str(uuid4())
+        self.add(in_lab, "Import Completed", moment)
+        self.add(in_other, "Import Completed", moment, group="other")
+        conn = session()
+        conn.getObject.return_value.getName.return_value = "other"
+        request = RequestFactory().get("/")
+        request.session = {"active_group": 3}
+        response = unwrapped(import_history.import_history_list)(request, conn=conn)
+        self.assertEqual([o["uuid"] for o in json.loads(response.content)["imports"]], [in_other])
+        conn.getObject.assert_called_once_with("ExperimenterGroup", 3)
+
+    def test_a_picked_group_that_cannot_be_resolved_lists_nothing(self):
+        self.add(str(uuid4()), "Import Completed", datetime.datetime(2026, 12, 1, tzinfo=UTC))
+        conn = session()
+        conn.getObject.return_value = None
+        request = RequestFactory().get("/")
+        request.session = {"active_group": 99}
+        response = unwrapped(import_history.import_history_list)(request, conn=conn)
+        self.assertEqual(json.loads(response.content)["imports"], [])
+
     def test_all_users_scope_is_refused_for_members_and_open_to_administrators(self):
         moment = datetime.datetime(2026, 12, 1, tzinfo=UTC)
         mine, bobs = str(uuid4()), str(uuid4())

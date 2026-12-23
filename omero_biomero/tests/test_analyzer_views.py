@@ -53,6 +53,13 @@ class AnalyzerViewsTests(TestCase):
         self.addCleanup(av._local_descriptor_cache.clear)
         av.invalidate_workflow_config()
         self.addCleanup(av.invalidate_workflow_config)
+        # These tests mock the connection; make it a member of its own group.
+        member = patch(
+            "omero_biomero.analyzer_views.get_member_groups",
+            side_effect=lambda conn: [
+                {"id": conn.getEventContext().groupId, "name": "lab"}])
+        member.start()
+        self.addCleanup(member.stop)
 
     @staticmethod
     def _reset_descriptor_cache_state():
@@ -2069,7 +2076,10 @@ class FixedErrorTextTests(TestCase):
     def _run(self, conn, body):
         request = SimpleNamespace(
             method="POST", body=json.dumps(body).encode())
-        with self.assertLogs("omero_biomero.analyzer_views", "ERROR") as logs:
+        with patch("omero_biomero.analyzer_views.get_member_groups",
+                   return_value=[{"id": conn.getEventContext().groupId,
+                                  "name": "lab"}]), self.assertLogs(
+                "omero_biomero.analyzer_views", "ERROR") as logs:
             resp = _raw("run_workflow_script")(request, conn=conn)
         return resp, "\n".join(logs.output)
 
@@ -2124,3 +2134,107 @@ class FixedErrorTextTests(TestCase):
             resp = _raw("get_workflow_metadata")(request, conn=_member_conn(), name="wfA")
         # A failed descriptor fetch stays a 502 (#132); the text is the fixed sentence (#142).
         self._assert_fixed(resp, status=502)
+
+
+class _Session(dict):
+    modified = False
+
+
+class RunGroupTests(TestCase):
+    """A run starts only in a group the user is a member of (#119)."""
+
+    GROUP_NOTE = "not a member"
+
+    def _run(self, member_ids, session_group=3, requested=None,
+             admin=False):
+        svc = MagicMock()
+        script = MagicMock()
+        script.id = 42
+        script.getName.return_value = "SLURM_Run_Workflow.py"
+        svc.getScripts.return_value = [script]
+        svc.runScript.return_value.getJob.return_value._id = 99
+        conn = MagicMock()
+        conn.getScriptService.return_value = svc
+        conn.isAdmin.return_value = admin
+        conn.getEventContext.return_value = SimpleNamespace(
+            groupId=session_group)
+        conn.getGroupsMemberOf.return_value = [
+            SimpleNamespace(getId=lambda i=i: i, getName=lambda i=i: f"g{i}")
+            for i in member_ids]
+        params = {"IDs": [1], "Data_Type": "Image"}
+        if requested is not None:
+            params["active_group_id"] = requested
+        request = SimpleNamespace(
+            method="POST", session=_Session(),
+            body=json.dumps({"workflow_name": "wfA",
+                             "params": params}).encode())
+        with patch("omero_biomero.analyzer_views.prepare_workflow_parameters",
+                   return_value=params), patch(
+                "omero_biomero.analyzer_views.original_pixel_comparison_default",
+                return_value=False), patch(
+                "omero_biomero.analyzer_views.cluster_status.refuse_start_message",
+                return_value=None):
+            response = _raw("run_workflow_script")(request, conn=conn)
+        return response, conn, svc
+
+    def _assert_refused(self, response, conn, svc, status=403):
+        self.assertEqual(response.status_code, status, response.content)
+        conn.setGroupForSession.assert_not_called()
+        svc.runScript.assert_not_called()
+
+    def test_admin_outside_the_requested_group_is_refused_before_any_switch(self):
+        # Administrators can switch to any group; only members can import in it.
+        response, conn, svc = self._run([1, 3], requested=9, admin=True)
+        self._assert_refused(response, conn, svc)
+        error = json.loads(response.content)["error"]
+        self.assertIn(self.GROUP_NOTE, error)
+        self.assertNotIn("9", error)
+
+    def test_non_admin_outside_the_requested_group_gets_403_not_500(self):
+        response, conn, svc = self._run([3], requested=9)
+        self._assert_refused(response, conn, svc)
+
+    def test_member_group_starts_the_run(self):
+        response, conn, svc = self._run([1, 3], requested=3)
+        self.assertEqual(response.status_code, 200, response.content)
+        conn.setGroupForSession.assert_called_once_with(3)
+        svc.runScript.assert_called_once()
+
+    def test_missing_group_checks_the_session_group(self):
+        response, conn, svc = self._run([1, 3], session_group=9)
+        self._assert_refused(response, conn, svc)
+        response, conn, svc = self._run([1, 3], session_group=3)
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def test_group_that_is_not_a_whole_number_is_a_bad_request(self):
+        for requested in ("3", 3.5, [3], True, {"id": 3}):
+            with self.subTest(requested=requested):
+                response, conn, svc = self._run([3], requested=requested)
+                self._assert_refused(response, conn, svc, status=400)
+
+    def test_failed_switch_answers_a_fixed_sentence(self):
+        svc = MagicMock()
+        conn = MagicMock()
+        conn.getScriptService.return_value = svc
+        conn.getEventContext.return_value = SimpleNamespace(groupId=3)
+        conn.getGroupsMemberOf.return_value = [
+            SimpleNamespace(getId=lambda: 3, getName=lambda: "lab")]
+        conn.setGroupForSession.side_effect = RuntimeError("secret detail 3")
+        params = {"IDs": [1], "Data_Type": "Image", "active_group_id": 3}
+        request = SimpleNamespace(method="POST", session=_Session(), body=json.dumps(
+            {"workflow_name": "wfA", "params": params}).encode())
+        with patch("omero_biomero.analyzer_views.original_pixel_comparison_default",
+                   return_value=False), self.assertLogs(
+                "omero_biomero.analyzer_views", "ERROR"):
+            response = _raw("run_workflow_script")(request, conn=conn)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(json.loads(response.content)["error"], (
+            "The workflow could not be started in the selected group."))
+        conn.setGroupForSession.assert_called_once_with(3)
+        svc.runScript.assert_not_called()
+
+    def test_switch_that_does_not_take_effect_answers_a_fixed_sentence(self):
+        response, conn, svc = self._run([1, 3], session_group=1, requested=3)
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn("1", json.loads(response.content)["error"])
+        svc.runScript.assert_not_called()

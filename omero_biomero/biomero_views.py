@@ -9,6 +9,7 @@ from django.urls import NoReverseMatch, reverse
 from omeroweb.webclient.decorators import login_required, render_response
 
 from .utils import (
+    get_member_groups,
     get_react_build_file,
     parse_bool_env,
 )
@@ -199,6 +200,7 @@ def biomero(request, conn=None, **kwargs):
         "user_name": username,
         "user_id": user_id,
         "is_admin": is_admin,
+        "member_of_groups": get_member_groups(conn),
         "main_js": get_react_build_file("main.js"),
         "main_css": get_react_build_file("main.css"),
         "title": "BIOMERO",

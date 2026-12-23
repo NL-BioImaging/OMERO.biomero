@@ -32,6 +32,7 @@ from .utils import (
     build_extra_params,
     get_uploaded_file_candidates,
     get_all_group_mappings,
+    get_member_groups,
 )
 from convertleica_file_browser.ci_leica_converters_helpers import (
     extract_nested_leica_items,
@@ -407,7 +408,7 @@ def import_selected(request, conn=None, **kwargs):
         user_id = current_user.getId()
 
         # Validate the group
-        available_groups = [g.getName() for g in conn.getGroupsMemberOf()]
+        available_groups = [group["name"] for group in get_member_groups(conn)]
         if selected_group not in available_groups:
             return JsonResponse(
                 {"error": f"User is not a member of group: {selected_group}"},

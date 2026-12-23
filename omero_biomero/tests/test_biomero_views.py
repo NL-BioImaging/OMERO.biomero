@@ -141,6 +141,31 @@ class BiomeroViewTests(TestCase):
         )
         self.assertIn("resource", decoded)
 
+    def test_biomero_offers_member_groups_sorted_by_name(self):
+        conn = self._fake_conn(is_admin=True)
+        groups = []
+        for group_id, group_name in [(5, "Lab B"), (3, "lab a")]:
+            group = MagicMock()
+            group.getId.return_value = group_id
+            group.getName.return_value = group_name
+            groups.append(group)
+        conn.getGroupsMemberOf.return_value = groups
+        env = {
+            "METABASE_SECRET_KEY": "k",
+            "METABASE_WORKFLOWS_DB_PAGE_DASHBOARD_ID": "1",
+            "METABASE_IMPORTS_DB_PAGE_DASHBOARD_ID": "2",
+        }
+        with patch.dict(os.environ, env, clear=True), patch(
+            "omero_biomero.biomero_views.get_react_build_file",
+            return_value="fallback.js",
+        ):
+            ctx = _raw_biomero()(None, conn=conn)
+
+        self.assertEqual(
+            ctx["member_of_groups"],
+            [{"id": 3, "name": "lab a"}, {"id": 5, "name": "Lab B"}],
+        )
+
     def test_biomero_missing_env_defaults(self):
         # Ensure missing optional env falls back gracefully (tokens will error if key missing)
         with patch.dict(

@@ -863,6 +863,30 @@ class AdminConfigTests(TestCase):
             "original_pixels_not_required_workflows": '["seg"]'}}}, ini)
         self.assertIn(b'original_pixels_not_required_workflows = ["seg"]', ini.read_bytes())
 
+    def test_empty_derived_ui_list_is_written_when_another_layer_sets_it(self):
+        # The key is in the effective (layered) config but not in the file
+        # being saved: an empty value is then a real edit.
+        ini = self._ini_file(b"[UI]\nmax_batch_jobs=100\n")
+
+        class StubSlurm:
+            @classmethod
+            def get_config_write_path(cls):
+                return str(ini)
+
+            @classmethod
+            def load_config(cls):
+                parser = configparser.ConfigParser(allow_no_value=True)
+                parser.read_string('[UI]\nplate_workflows=["a"]\n')
+                return parser
+
+        with patch("omero_biomero.admin_views.SlurmClient", StubSlurm), patch(
+            "omero_biomero.admin_views.CONFIG_FILE_PATH", str(self._tmpdir / "c.json")
+        ):
+            _raw_admin_config()(SimpleNamespace(method="POST", body=json.dumps(
+                {"config": {"UI": {"plate_workflows": "[]"}}}).encode()),
+                conn=_fake_conn())
+        self.assertIn(b"plate_workflows = []", ini.read_bytes())
+
     def test_an_existing_derived_ui_list_is_kept_and_updated_when_empty(self):
         ini = self._ini_file(b'[UI]\noriginal_pixels_not_required_workflows=["seg"]\n')
         self._post_config({"config": {"UI": {

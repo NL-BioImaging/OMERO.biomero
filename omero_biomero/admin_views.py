@@ -65,10 +65,9 @@ def _set_option(config, section, key, value, changed):
     option is recorded as ``section.option`` in ``changed``.
     """
     if key in config[section] and config[section][key].value == str(value):
-        return False
+        return
     config.set(section, key, value)
     changed.add(f"{section}.{key}")
-    return True
 
 
 def _ordered_like(current, update):
@@ -79,6 +78,9 @@ def _ordered_like(current, update):
               for key in current if key in update}
     merged.update({key: update[key] for key in update if key not in current})
     return merged
+
+
+_MISSING = object()
 
 
 def _changed_json_options(current, candidate):
@@ -96,9 +98,6 @@ def _changed_json_options(current, candidate):
         else:
             changed.add(section)
     return changed
-
-
-_MISSING = object()
 
 
 def _read_text(path):
@@ -425,13 +424,16 @@ def admin_config(request, conn=None, **kwargs):
                             changed.add(f"{section}.{key}")
                 else:
                     # Update or add the keys in the section
+                    effective_ui = None
                     for key, value in settingsd.items():
                         if (
                             section == "UI"
                             and key in UI_DERIVED_LIST_KEYS
                             and key not in config[section]
                             and str(value).strip() in ("", "[]")
-                            and not _load_ini_config().has_option(section, key)
+                            and not (
+                                effective_ui := effective_ui or _load_ini_config()
+                            ).has_option(section, key)
                         ):
                             # The form derives these lists; an empty one is no
                             # edit, so do not add the key to the file.

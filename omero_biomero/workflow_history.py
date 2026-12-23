@@ -18,7 +18,7 @@ from eventsourcing.application import AggregateNotFoundError
 from omeroweb.webclient.decorators import login_required
 from sqlalchemy import select, or_, cast, String, func, extract
 
-from .utils import HistoryParameterError, history_date_clause, parse_history_filters
+from .utils import HistoryParameterError, history_date_clause, parse_history_filters, web_active_group
 
 logger = logging.getLogger(__name__)
 
@@ -559,8 +559,11 @@ def _user_id(conn, user_name):
     return experimenter.getId() if experimenter else None
 
 
-def _scope_conditions(conn, filters, user, group, started):
-    """SQL conditions for scope, group and date, on the given user, group and start-time columns."""
+def _scope_conditions(conn, filters, user, group, started, active_group):
+    """SQL conditions for scope, group and date, on the given user, group and start-time columns.
+
+    The current group is the one the group picker selected (``web_active_group``).
+    """
     context = conn.getEventContext()
     conditions = []
     if not filters.all_users:
@@ -568,16 +571,16 @@ def _scope_conditions(conn, filters, user, group, started):
     elif filters.user:
         conditions.append(user == _user_id(conn, filters.user))
     if not filters.all_groups:
-        conditions.append(group == context.groupId)
+        conditions.append(group == active_group)
     date_clause = history_date_clause(started, filters, naive_utc=True)
     if date_clause is not None:
         conditions.append(date_clause)
     return conditions
 
 
-def _history_conditions(conn, table, filters):
+def _history_conditions(conn, table, filters, active_group):
     """SQL conditions for the run list: scope, status and search."""
-    conditions = _scope_conditions(conn, filters, table.c.user, table.c.group, table.c.start_time)
+    conditions = _scope_conditions(conn, filters, table.c.user, table.c.group, table.c.start_time, active_group)
     status_filter = WORKFLOW_STATUS_FILTERS[filters.status]
     if status_filter == 'active':
         conditions.append(table.c.status.notin_(wfs.FINAL))
@@ -600,7 +603,7 @@ def workflow_history_list(request, conn=None, **kwargs):
     except HistoryParameterError as exc:
         return JsonResponse({'error': str(exc)}, status=exc.status)
     table = WorkflowProgressView.__table__
-    statement = select(table).where(*_history_conditions(conn, table, filters))
+    statement = select(table).where(*_history_conditions(conn, table, filters, web_active_group(request, conn)))
     count = select(func.count()).select_from(statement.subquery())
     statement = statement.order_by(table.c.start_time.desc(), table.c.workflow_id.desc())
     try:
@@ -626,19 +629,19 @@ def workflow_history_list(request, conn=None, **kwargs):
         return JsonResponse({'error': 'Workflow history is unavailable.'}, status=503)
 
 
-def _task_conditions(conn, filters):
+def _task_conditions(conn, filters, active_group):
     """Conditions on the task table: scope, date and name search. The Slurm jobs tab uses the same."""
     task = TaskExecution.__table__
-    conditions = _scope_conditions(conn, filters, task.c.user_id, task.c.group_id, task.c.start_time)
+    conditions = _scope_conditions(conn, filters, task.c.user_id, task.c.group_id, task.c.start_time, active_group)
     if filters.query:
         conditions.append(task.c.task_name.icontains(filters.query, autoescape=True))
     return conditions
 
 
-def _workflow_task_conditions(conn, filters):
+def _workflow_task_conditions(conn, filters, active_group):
     """The task conditions without the infrastructure tasks (transfer, conversion, results import)."""
     task = TaskExecution.__table__
-    return _task_conditions(conn, filters) + [
+    return _task_conditions(conn, filters, active_group) + [
         ~func.lower(task.c.task_name).startswith(prefix, autoescape=True) for prefix in INFRASTRUCTURE_TASK_PREFIXES]
 
 
@@ -652,7 +655,8 @@ def workflow_history_stats(request, conn=None, **kwargs):
         return JsonResponse({'error': str(exc)}, status=exc.status)
     task, run, job, job_progress = (TaskExecution.__table__, WorkflowProgressView.__table__,
                                     JobView.__table__, JobProgressView.__table__)
-    task_conditions = _workflow_task_conditions(conn, filters)
+    active_group = web_active_group(request, conn)
+    task_conditions = _workflow_task_conditions(conn, filters, active_group)
     seconds = extract('epoch', task.c.end_time) - extract('epoch', task.c.start_time)
     by_workflow = (select(task.c.task_name, task.c.task_version, func.count().label('runs'),
                           func.avg(seconds).label('average_seconds'))
@@ -660,11 +664,11 @@ def workflow_history_stats(request, conn=None, **kwargs):
                    .order_by(func.count().desc(), task.c.task_name).limit(STATS_ROWS))
     day = func.date(run.c.start_time)
     per_day = (select(day.label('day'), func.count().label('runs'))
-               .where(*_history_conditions(conn, run, filters)).group_by(day).order_by(day.desc()).limit(STATS_DAYS))
+               .where(*_history_conditions(conn, run, filters, active_group)).group_by(day).order_by(day.desc()).limit(STATS_DAYS))
     jobs_by_state = (select(job_progress.c.status, func.count().label('jobs'))
                      .select_from(job.join(job_progress, job_progress.c.slurm_job_id == job.c.slurm_job_id)
                                   .join(task, task.c.task_id == job.c.task_id))
-                     .where(*_task_conditions(conn, filters)).group_by(job_progress.c.status).order_by(func.count().desc()))
+                     .where(*_task_conditions(conn, filters, active_group)).group_by(job_progress.c.status).order_by(func.count().desc()))
     try:
         with history_tracker() as tracker:
             with tracker.factory.datastore.engine.connect() as db:
@@ -693,7 +697,7 @@ def workflow_jobs_list(request, conn=None, **kwargs):
                         task.c.task_version, task.c.user_id, task.c.group_id, task.c.start_time, task.c.end_time)
                  .select_from(job.join(task, task.c.task_id == job.c.task_id)
                               .outerjoin(job_progress, job_progress.c.slurm_job_id == job.c.slurm_job_id))
-                 .where(*_task_conditions(conn, filters)))
+                 .where(*_task_conditions(conn, filters, web_active_group(request, conn))))
     count = select(func.count()).select_from(statement.subquery())
     statement = statement.order_by(task.c.start_time.desc(), job.c.slurm_job_id.desc())
     try:

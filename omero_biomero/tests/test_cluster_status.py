@@ -56,6 +56,10 @@ def _conn(scripts=("SLURM_Run_Workflow.py", CHECK), admin=False):
     conn = MagicMock()
     conn.getScriptService.return_value = svc
     conn.isAdmin.return_value = admin
+    # A member of the group the session is in, which a run needs.
+    conn.getEventContext.return_value = SimpleNamespace(groupId=3)
+    conn.getGroupsMemberOf.return_value = [
+        SimpleNamespace(getId=lambda: 3, getName=lambda: "lab")]
     return conn, svc
 
 

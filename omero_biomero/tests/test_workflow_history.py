@@ -433,3 +433,40 @@ def test_history_database_precedence(monkeypatch, explicit_env, config_url, expe
     with patch.object(history.SlurmClient, 'load_config', return_value=config), patch.object(history, 'WorkflowTracker') as factory:
         with history.history_tracker():
             assert factory.call_args.kwargs['env']['SQLALCHEMY_URL'] == expected
+
+
+def _runs_listed(session, conn, query=None):
+    """The group IDs of the runs the list answers, for a request with ``session``."""
+    import json
+    from sqlalchemy import create_engine
+    from biomero.database import WorkflowProgressView
+    engine = create_engine('sqlite://')
+    table = WorkflowProgressView.__table__
+    table.create(engine)
+    with engine.begin() as db:
+        for user, group, day in [(1, 2, 1), (1, 3, 2), (1, 3, 3), (99, 3, 4)]:
+            db.execute(table.insert().values(workflow_id=uuid4(), user=user, group=group,
+                start_time=datetime.datetime(2026, 1, day), main_task_name='segment', status='DONE'))
+    tracker = Mock()
+    tracker.factory.datastore.engine = engine
+    request = RequestFactory().get('/history/', query or {})
+    request.session = session
+    with patch.object(history, 'history_tracker') as factory:
+        factory.return_value.__enter__.return_value = tracker
+        response = history.workflow_history_list(request, conn=conn)
+    engine.dispose()
+    return sorted(run['group'] for run in json.loads(response.content)['runs'])
+
+
+def test_list_follows_the_group_picker_not_the_session_group():
+    # The picker sets only the Django session; the OMERO session keeps group 2.
+    assert _runs_listed({'active_group': 3}, member_conn(user=1, group=2)) == [3, 3]
+
+
+def test_list_falls_back_to_the_session_group_without_a_picked_group():
+    assert _runs_listed({}, member_conn(user=1, group=2)) == [2]
+
+
+def test_all_groups_for_an_administrator_ignores_the_picker():
+    conn = member_conn(user=1, group=2, admin=True)
+    assert _runs_listed({'active_group': 3}, conn, {'group': 'all', 'scope': 'all'}) == [2, 3, 3, 3]

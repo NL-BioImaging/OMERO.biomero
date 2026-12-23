@@ -32,6 +32,13 @@ test("a run with no image results and no other output says so", () => {
   expect(hint.next).not.toMatch(/administrator|still on the cluster/);
 });
 
+test("a job the cluster refused tells the member to ask the administrator, not to run it again", () => {
+  const hint = workflowFailureHint("INITIALIZING", false, "cluster_refused");
+  expect(hint.summary).toBe("The cluster refused the job.");
+  expect(hint.next).toMatch(/Ask your administrator to check the workflow's resource settings/);
+  expect(hint.next).toMatch(/same settings will not help/);
+});
+
 test("no or an unknown reason keeps the phase hint", () => {
   expect(workflowFailureHint("RETRIEVING", false, null).summary).toMatch(/still on the cluster/);
   expect(workflowFailureHint("RETRIEVING", false, "something_new").summary).toMatch(/still on the cluster/);

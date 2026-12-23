@@ -29,6 +29,12 @@ const BY_PHASE = {
 // What the run recorded can say more than the phase. The server matches the recorded text and sends a
 // reason code (`failure_reason` of the run detail), so the page never needs the text itself.
 const BY_REASON = {
+  // The server derives this from the sentence biomero-scripts records when the scheduler refuses a job
+  // (SUBMISSION_REFUSED_MESSAGE): a contract between the two repositories, change them together.
+  cluster_refused: {
+    summary: "The cluster refused the job.",
+    next: "Ask your administrator to check the workflow's resource settings. Running it again with the same settings will not help.",
+  },
   no_image_results: {
     summary: "This workflow produced no images, and images were the only output you asked for.",
     next: "Use Reuse settings, switch on Measurement Tables or Individual file annotations in the output step, and run it again. Nothing was added to OMERO.",

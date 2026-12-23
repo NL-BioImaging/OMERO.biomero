@@ -27,6 +27,15 @@ CLUSTER_CHECK_LIMITS = {
     "cluster_check_interval": (5, 3600, "Cluster check interval"),
 }
 
+# [SLURM] options the form shows with a default while the file lacks them;
+# typing the default back is no edit. Keep in step with the fallbacks in
+# webapp SettingsForm.js and the defaults in biomero core.
+SLURM_OPTION_DEFAULTS = {
+    "cluster_check_timeout": "10",
+    "cluster_check_interval": "60",
+    "ssh_recovery_timeout": "900",
+}
+
 
 class ConfigValidationError(ValueError):
     def __init__(self, fields):

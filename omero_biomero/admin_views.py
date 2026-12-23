@@ -16,6 +16,7 @@ from .settings import CONFIG_FILE_PATH
 from .config_validation import (
     UI_ALLOW_DANGEROUS_JOBS,
     UI_DERIVED_LIST_KEYS,
+    SLURM_OPTION_DEFAULTS,
     UI_MAX_BATCH_JOBS,
     ConfigValidationError,
     validate_ini_sections,
@@ -68,6 +69,15 @@ def _set_option(config, section, key, value, changed):
         return
     config.set(section, key, value)
     changed.add(f"{section}.{key}")
+
+
+def _same_value(value, other):
+    """Compare two option values as trimmed text, or as numbers when both are."""
+    value, other = str(value).strip(), str(other).strip()
+    try:
+        return value == other or float(value) == float(other)
+    except ValueError:
+        return False
 
 
 def _ordered_like(current, update):
@@ -424,7 +434,7 @@ def admin_config(request, conn=None, **kwargs):
                             changed.add(f"{section}.{key}")
                 else:
                     # Update or add the keys in the section
-                    effective_ui = None
+                    effective_config = None
                     for key, value in settingsd.items():
                         if (
                             section == "UI"
@@ -432,11 +442,23 @@ def admin_config(request, conn=None, **kwargs):
                             and key not in config[section]
                             and str(value).strip() in ("", "[]")
                             and not (
-                                effective_ui := effective_ui or _load_ini_config()
+                                effective_config := effective_config or _load_ini_config()
                             ).has_option(section, key)
                         ):
                             # The form derives these lists; an empty one is no
                             # edit, so do not add the key to the file.
+                            continue
+                        if (
+                            section == "SLURM"
+                            and key in SLURM_OPTION_DEFAULTS
+                            and key not in config[section]
+                            and _same_value(value, SLURM_OPTION_DEFAULTS[key])
+                            and not (
+                                effective_config := effective_config or _load_ini_config()
+                            ).has_option(section, key)
+                        ):
+                            # The form shows the default for an absent option;
+                            # typing it back is no edit, so the option stays absent.
                             continue
                         _set_option(config, section, key, value, changed)
                     # Remove sbatch_* keys that were deleted via the UI.

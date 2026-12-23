@@ -1,0 +1,9 @@
+/* Copyright (c) 2026 the OMERO.biomero contributors.
+   Licensed under the GNU Affero General Public License v3.0 or later; see the
+   LICENSE file in the repository root. */
+
+.date-filter-picker
+  .bp5-datepicker-month-select
+  > .bp5-icon {
+  right: 2px !important;
+}

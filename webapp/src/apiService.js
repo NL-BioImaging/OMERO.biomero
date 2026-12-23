@@ -56,13 +56,27 @@ export const apiRequest = async (
 };
 
 // Specific API calls
-export const fetchWorkflowHistory = (query = "", offset = 0, signal) =>
+// `filters` are the optional server-side filters of the Status page (date, status, scope, ...).
+export const fetchWorkflowHistory = (query = "", offset = 0, signal, filters = {}) =>
   apiRequest(getDjangoConstants().urls.workflow_history, "GET", null,
-    { params: { q: query, offset }, signal });
+    { params: { q: query, offset, ...filters }, signal });
 
-export const fetchWorkflowHistoryDetail = (id, signal) =>
+export const fetchWorkflowStats = (params, signal) =>
+  apiRequest(getDjangoConstants().urls.workflow_stats, "GET", null, { params, signal });
+
+export const fetchWorkflowJobs = (params, signal) =>
+  apiRequest(getDjangoConstants().urls.workflow_jobs, "GET", null, { params, signal });
+
+export const fetchImportHistory = (params, signal) =>
+  apiRequest(getDjangoConstants().urls.import_history, "GET", null, { params, signal });
+
+export const fetchImportHistoryDetail = (uuid, signal) =>
+  apiRequest(`${getDjangoConstants().urls.import_history}${encodeURIComponent(uuid)}/`, "GET", null, { signal });
+
+// `light` asks for status, steps and phase only: what changes while a run is running.
+export const fetchWorkflowHistoryDetail = (id, signal, light = false) =>
   apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/`,
-    "GET", null, { signal });
+    "GET", null, { signal, ...(light ? { params: { light: 1 } } : {}) });
 
 export const fetchWorkflowHistoryOutputs = (id, cursor, signal) =>
   apiRequest(`${getDjangoConstants().urls.workflow_history}${encodeURIComponent(id)}/outputs/`,
@@ -143,9 +157,11 @@ export const fetchConfig = async () => {
   return apiRequest(urls.api_config, "GET", null, { params: { _: new Date().getTime() } });
 };
 
-export const fetchSlurmStatus = async () => {
+// `refresh` asks for a new cluster check (the server limits how often one runs).
+export const fetchSlurmStatus = async (refresh = false) => {
   const { urls } = getDjangoConstants();
-  return apiRequest(urls.api_slurm_status, "GET");
+  return apiRequest(urls.api_slurm_status, "GET", null,
+    refresh ? { params: { refresh: 1 } } : {});
 };
 
 /**

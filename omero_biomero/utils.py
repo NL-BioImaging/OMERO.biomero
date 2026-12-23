@@ -1,6 +1,12 @@
 import json
 import os
 import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Optional
+
+from django.http import JsonResponse
+from sqlalchemy import and_, or_
 
 from .settings import (
     BASE_DIR,
@@ -10,6 +16,21 @@ from .settings import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def internal_error_response(log, action, message, conn=None, status=500):
+    """Answer an unexpected failure with a fixed sentence.
+
+    Call inside the ``except`` block: the exception and its trace go to the
+    web log (with the action and the user ID), never into the response, for
+    members and administrators alike.
+    """
+    try:
+        user_id = conn.getUserId() if conn is not None else None
+    except Exception:
+        user_id = None
+    log.exception("%s failed (user %s)", action, user_id)
+    return JsonResponse({"error": message}, status=status)
 
 
 def parse_bool_env(env_var, default=True):
@@ -290,3 +311,125 @@ def get_uploaded_file_candidates(
             candidates.append(path)
 
     return candidates
+
+
+HISTORY_DEFAULT_LIMIT = 20
+HISTORY_MAX_LIMIT = 100
+HISTORY_MAX_OFFSET = 10000
+HISTORY_MAX_TEXT = 128
+HISTORY_DATE_MODES = ("include", "exclude")
+
+
+class HistoryParameterError(ValueError):
+    """A history request the server refuses, with the HTTP status to answer."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class HistoryFilters:
+    """Validated query parameters shared by the workflow and import history lists."""
+
+    query: str = ""
+    offset: int = 0
+    limit: int = HISTORY_DEFAULT_LIMIT
+    date_from: Optional[datetime] = None
+    date_to: Optional[datetime] = None
+    date_mode: str = "include"
+    all_groups: bool = False
+    all_users: bool = False
+    user: str = ""
+    status: str = "all"
+
+
+def _bounded_int(params, name, default, low, high):
+    try:
+        value = int(params.get(name, default))
+    except (TypeError, ValueError):
+        raise HistoryParameterError(f"Invalid {name}.")
+    if not low <= value <= high:
+        raise HistoryParameterError(f"Invalid {name}.")
+    return value
+
+
+def _aware_utc(params, name):
+    """Parse an ISO 8601 time that carries an offset, as the browser sends it."""
+    raw = params.get(name)
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        raise HistoryParameterError(f"Invalid {name}.")
+    if parsed.tzinfo is None:
+        raise HistoryParameterError(f"Invalid {name}: a time zone offset is required.")
+    return parsed.astimezone(timezone.utc)
+
+
+def _choice(params, name, allowed, default):
+    value = params.get(name, default)
+    if value not in allowed:
+        raise HistoryParameterError(f"Invalid {name}.")
+    return value
+
+
+def parse_history_filters(params, is_admin, statuses=("all",)):
+    """Validate the history list parameters against allowlists.
+
+    Args:
+        params (QueryDict): The GET parameters of the request.
+        is_admin (bool): Whether the OMERO session belongs to an administrator.
+        statuses (tuple): The status filter values this list accepts.
+
+    Returns:
+        HistoryFilters: The validated filters.
+
+    Raises:
+        HistoryParameterError: With status 400 for invalid values and 403 when a
+            member asks for the all-users scope.
+    """
+    query = params.get("q", "").strip()
+    user = params.get("user", "").strip()
+    if len(query) > HISTORY_MAX_TEXT or len(user) > HISTORY_MAX_TEXT:
+        raise HistoryParameterError("Search text is too long.")
+    date_from, date_to = _aware_utc(params, "date_from"), _aware_utc(params, "date_to")
+    if (date_from is None) != (date_to is None) or (date_from and date_from >= date_to):
+        raise HistoryParameterError("Invalid date range.")
+    all_users = _choice(params, "scope", ("mine", "all"), "mine") == "all"
+    if all_users and not is_admin:
+        logger.warning("Refused the all-users history scope for a member")
+        raise HistoryParameterError("Only administrators can see all users.", 403)
+    if user and not all_users:
+        raise HistoryParameterError("Filtering by user needs the all-users scope.")
+    return HistoryFilters(
+        query=query,
+        offset=_bounded_int(params, "offset", 0, 0, HISTORY_MAX_OFFSET),
+        limit=_bounded_int(params, "limit", HISTORY_DEFAULT_LIMIT, 1, HISTORY_MAX_LIMIT),
+        date_from=date_from,
+        date_to=date_to,
+        date_mode=_choice(params, "date_mode", HISTORY_DATE_MODES, "include"),
+        all_groups=_choice(params, "group", ("current", "all"), "current") == "all",
+        all_users=all_users,
+        user=user,
+        status=_choice(params, "status", statuses, "all"),
+    )
+
+
+def history_date_clause(column, filters, naive_utc=False):
+    """Return the SQL condition for the date filter, or None when it is not set.
+
+    Args:
+        column: The timestamp column to filter on.
+        filters (HistoryFilters): The validated filters.
+        naive_utc (bool): True for columns that store UTC without a time zone.
+    """
+    if filters.date_from is None:
+        return None
+    start, end = filters.date_from, filters.date_to
+    if naive_utc:
+        start, end = start.replace(tzinfo=None), end.replace(tzinfo=None)
+    if filters.date_mode == "exclude":
+        return or_(column < start, column >= end)
+    return and_(column >= start, column < end)

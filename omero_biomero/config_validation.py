@@ -8,6 +8,30 @@ from urllib.parse import urlsplit
 # [UI] keys shared by the settings API and the run endpoint's batch limit.
 UI_MAX_BATCH_JOBS = "max_batch_jobs"
 UI_ALLOW_DANGEROUS_JOBS = "allow_dangerous_jobs"
+# [UI] workflow lists the settings form derives; an empty one is not written to
+# a file that does not have it yet.
+UI_DERIVED_LIST_KEYS = (
+    "plate_workflows",
+    "zarr_workflows",
+    "dual_mode_workflows",
+    "zarr_v3_workflows",
+    "original_pixels_not_required_workflows",
+)
+# [SLURM] cluster check settings of biomero: option -> (min, max, label).
+# The same ranges biomero applies; the check itself clamps out-of-range values.
+CLUSTER_CHECK_LIMITS = {
+    "cluster_check_timeout": (1, 300, "Cluster check timeout"),
+    "cluster_check_interval": (5, 3600, "Cluster check interval"),
+}
+
+# [SLURM] options the form shows with a default while the file lacks them;
+# typing the default back is no edit. Keep in step with the fallbacks in
+# webapp SettingsForm.js and the defaults in biomero core.
+SLURM_OPTION_DEFAULTS = {
+    "cluster_check_timeout": "10",
+    "cluster_check_interval": "60",
+    "ssh_recovery_timeout": "900",
+}
 
 
 class ConfigValidationError(ValueError):
@@ -70,6 +94,19 @@ def validate_ini_sections(sections, *, complete=False):
                     "Recovery window must be a whole number of seconds, zero or greater, "
                     "or blank for the default."
                 )
+
+        if section == "SLURM":
+            for option, (low, high, label) in CLUSTER_CHECK_LIMITS.items():
+                if option not in values:
+                    continue
+                text = str(values[option]).strip()
+                if (isinstance(values[option], bool) or (text != "" and (
+                        not re.fullmatch(r"[0-9]+", text)
+                        or not low <= int(text) <= high))):
+                    fields[f"SLURM.{option}"] = (
+                        f"{label} must be a whole number of seconds from "
+                        f"{low} to {high}, or blank for the default."
+                    )
 
         if section == "UI" and "original_pixels_not_required_workflows" in values:
             try:

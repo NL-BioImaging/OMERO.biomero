@@ -1,18 +1,22 @@
 import configparser
-import datetime
+import copy
 import json
 import logging
 import os
 
 from biomero import SlurmClient
 from collections import defaultdict
-from configupdater import ConfigUpdater, Comment
+from configupdater import ConfigUpdater
 from django.http import JsonResponse, HttpResponseBadRequest
 from django.views.decorators.http import require_http_methods
 from omeroweb.webclient.decorators import login_required
+from . import cluster_status
+from .analyzer_views import invalidate_workflow_config
 from .settings import CONFIG_FILE_PATH
 from .config_validation import (
     UI_ALLOW_DANGEROUS_JOBS,
+    UI_DERIVED_LIST_KEYS,
+    SLURM_OPTION_DEFAULTS,
     UI_MAX_BATCH_JOBS,
     ConfigValidationError,
     validate_ini_sections,
@@ -52,6 +56,66 @@ def _load_ini_config() -> configparser.ConfigParser:
         os.path.expanduser(SlurmClient._DEFAULT_CONFIG_PATH_3),
     ])
     return loaded_config
+
+
+def _set_option(config, section, key, value, changed):
+    """Set an INI option only when it is new or its value differs.
+
+    ConfigUpdater rewrites a line even when the value is the same (``Foo=1``
+    becomes ``Foo = 1``), so an unchanged option is left alone. The changed
+    option is recorded as ``section.option`` in ``changed``.
+    """
+    if key in config[section] and config[section][key].value == str(value):
+        return
+    config.set(section, key, value)
+    changed.add(f"{section}.{key}")
+
+
+def _same_value(value, other):
+    """Compare two option values as trimmed text, or as numbers when both are."""
+    value, other = str(value).strip(), str(other).strip()
+    try:
+        return value == other or float(value) == float(other)
+    except ValueError:
+        return False
+
+
+def _ordered_like(current, update):
+    """Return update with the key order of current; new keys come last."""
+    if not (isinstance(current, dict) and isinstance(update, dict)):
+        return update
+    merged = {key: _ordered_like(current[key], update[key])
+              for key in current if key in update}
+    merged.update({key: update[key] for key in update if key not in current})
+    return merged
+
+
+_MISSING = object()
+
+
+def _changed_json_options(current, candidate):
+    """Name the JSON ``section.option`` entries that differ."""
+    changed = set()
+    for section in set(current) | set(candidate):
+        old, new = current.get(section), candidate.get(section)
+        if old == new:
+            continue
+        if isinstance(old, dict) and isinstance(new, dict):
+            changed.update(
+                f"{section}.{option}"
+                for option in set(old) | set(new)
+                if old.get(option, _MISSING) != new.get(option, _MISSING))
+        else:
+            changed.add(section)
+    return changed
+
+
+def _read_text(path):
+    """Read a file as the INI parser does (universal newlines), or None."""
+    if not os.path.exists(path):
+        return None
+    with open(path, "r", encoding="utf-8") as stream:
+        return stream.read()
 
 
 def _select_keys(section: dict, keys: tuple) -> dict:
@@ -169,7 +233,8 @@ def admin_config(request, conn=None, **kwargs):
             config = ConfigUpdater()
 
             # Read the existing configuration if the file exists
-            if os.path.exists(config_path):
+            ini_before = _read_text(config_path)
+            if ini_before is not None:
                 config.read(config_path)
 
             # Extract the 'config' section from the incoming data
@@ -226,20 +291,31 @@ def admin_config(request, conn=None, **kwargs):
             ]
 
             # Prepare both candidates in memory before touching either live file.
+            # A save changes only what was edited: the options that changed are
+            # collected as "section.option" for the log line.
+            changed = set()
             validate_ini_sections(ini_config_updates)
-            current_json_config = None
+            current_json_config = loaded_json_config = None
+            json_before = None
             if json_config_updates or json_deletions:
                 current_json_config = {}
-                if os.path.exists(CONFIG_FILE_PATH):
-                    with open(CONFIG_FILE_PATH, "r", encoding="utf-8") as f:
-                        current_json_config = json.load(f)
+                json_before = _read_text(CONFIG_FILE_PATH)
+                if json_before is not None:
+                    current_json_config = json.loads(json_before)
                 if not isinstance(current_json_config, dict):
                     raise ConfigValidationError({"config": "The JSON configuration must be an object."})
-                current_json_config.update(json_config_updates)
+                loaded_json_config = copy.deepcopy(current_json_config)
+                # Keep the file's key order; new keys go last.
+                current_json_config = _ordered_like(
+                    current_json_config,
+                    {**current_json_config, **json_config_updates},
+                )
                 for deletion in json_deletions:
                     section_data = current_json_config.get(deletion["section"])
                     if isinstance(section_data, dict):
                         section_data.pop(deletion["option"], None)
+                changed.update(_changed_json_options(
+                    loaded_json_config, current_json_config))
 
             # --- Save INI Config ---
             # The workflow definitions section may be named [WORKFLOWS]
@@ -290,8 +366,9 @@ def admin_config(request, conn=None, **kwargs):
                         for key, value in model_keys[model_prefix]:
                             # If the key already exists, just update it
                             if key in config[section]:
-                                config.set(section, key, value)
+                                _set_option(config, section, key, value, changed)
                             else:
+                                changed.add(f"{section}.{key}")
                                 if key == model_prefix:
                                     comment = f"""
     # -------------------------------------
@@ -337,25 +414,53 @@ def admin_config(request, conn=None, **kwargs):
                         if model_prefix not in model_keys:
                             # Remove the unwanted key or subsection
                             del config[section][key]
+                            changed.add(f"{section}.{key}")
 
                     for key in list(config[section].keys()):
                         if (
                             key not in settingsd
                         ):  # If key isn't in new settings, remove it
                             del config[section][key]
+                            changed.add(f"{section}.{key}")
 
                 elif section == "CONVERTERS":
                     # add new or edits as normal
                     for key, value in settingsd.items():
-                        config.set(section, key, value)
+                        _set_option(config, section, key, value, changed)
                     # Check for removing top-level keys and related keys
                     for key in list(config[section].keys()):
                         if key not in settingsd.keys():
                             del config[section][key]
+                            changed.add(f"{section}.{key}")
                 else:
                     # Update or add the keys in the section
+                    effective_config = None
                     for key, value in settingsd.items():
-                        config.set(section, key, value)
+                        if (
+                            section == "UI"
+                            and key in UI_DERIVED_LIST_KEYS
+                            and key not in config[section]
+                            and str(value).strip() in ("", "[]")
+                            and not (
+                                effective_config := effective_config or _load_ini_config()
+                            ).has_option(section, key)
+                        ):
+                            # The form derives these lists; an empty one is no
+                            # edit, so do not add the key to the file.
+                            continue
+                        if (
+                            section == "SLURM"
+                            and key in SLURM_OPTION_DEFAULTS
+                            and key not in config[section]
+                            and _same_value(value, SLURM_OPTION_DEFAULTS[key])
+                            and not (
+                                effective_config := effective_config or _load_ini_config()
+                            ).has_option(section, key)
+                        ):
+                            # The form shows the default for an absent option;
+                            # typing it back is no edit, so the option stays absent.
+                            continue
+                        _set_option(config, section, key, value, changed)
                     # Remove sbatch_* keys that were deleted via the UI.
                     # The frontend omits removed entries from the payload, so any
                     # sbatch_* key still in the ini but absent from settingsd is stale.
@@ -363,6 +468,7 @@ def admin_config(request, conn=None, **kwargs):
                         for key in list(config[section].keys()):
                             if key.startswith("sbatch_") and key not in settingsd:
                                 del config[section][key]
+                                changed.add(f"{section}.{key}")
 
             # Apply explicit deletions last so every INI option can be removed,
             # independent of section-specific form behavior.
@@ -372,19 +478,7 @@ def admin_config(request, conn=None, **kwargs):
                     section = workflow_section_name
                 if section in config and deletion["option"] in config[section]:
                     del config[section][deletion["option"]]
-
-            # Prepare the update timestamp comment
-            timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            change_comment = f"Config automatically updated by {username} ({user_id}) via the web UI on {timestamp}"
-            # Check if the changelog section exists, and create it if not
-            if "changelog" not in config:
-                config.add_section("changelog")
-
-            # Add the change comment as the first block of the changelog section
-            changelog_section = config["changelog"]
-            if isinstance(changelog_section.first_block, Comment):
-                changelog_section.first_block.detach()
-            changelog_section.add_after.comment(change_comment)
+                    changed.add(f"{section}.{deletion['option']}")
 
             # Validate serialization and workflow semantics before writing either file.
             candidate = str(config)
@@ -398,18 +492,36 @@ def admin_config(request, conn=None, **kwargs):
             # never partially apply a save. File I/O failures remain separate.
             json_candidate = None
             if current_json_config is not None:
-                json_candidate = json.dumps(current_json_config, indent=2, ensure_ascii=False)
+                json_candidate = json.dumps(
+                    current_json_config, indent=2, ensure_ascii=False) + "\n"
 
-            if json_candidate is not None:
+            # Write a file only when it changes. Both files are written with
+            # LF newlines, whatever the platform.
+            if json_candidate is not None and (
+                json_before is None
+                # Compare content and key order, not formatting, so a hand-
+                # formatted file is rewritten only when it really changes.
+                or json.dumps(loaded_json_config) != json.dumps(current_json_config)
+            ):
                 config_dir = os.path.dirname(CONFIG_FILE_PATH)
                 if config_dir:
                     os.makedirs(config_dir, exist_ok=True)
-                with open(CONFIG_FILE_PATH, "w", encoding="utf-8") as stream:
+                with open(CONFIG_FILE_PATH, "w", encoding="utf-8", newline="\n") as stream:
                     stream.write(json_candidate)
                 logger.info(f"JSON configuration saved to {CONFIG_FILE_PATH}")
-            with open(config_path, "w", encoding="utf-8") as stream:
-                stream.write(candidate)
-            logger.info(f"Configuration saved successfully to {config_path}")
+            if candidate != ini_before:
+                with open(config_path, "w", encoding="utf-8", newline="\n") as stream:
+                    stream.write(candidate)
+            # The analyzer views keep the parsed workflows; read them again.
+            invalidate_workflow_config()
+            if any(section in ("SLURM", "MODELS", "WORKFLOWS")
+                   for section in list(ini_config_updates) + [
+                       item["section"] for item in ini_deletions]):
+                # A change event: the next status read checks the cluster again
+                cluster_status.mark_stale()
+            logger.info(
+                "Configuration saved by %s (user %s); changed options: %s",
+                username, user_id, ", ".join(sorted(changed)) or "none")
 
             return JsonResponse(
                 {"message": "Configuration saved successfully"}, status=200,

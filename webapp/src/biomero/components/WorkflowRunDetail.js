@@ -11,7 +11,7 @@ import { durationLabel, originalFileUrl, startedLabel, workflowSearchUrl } from 
 import usePolling, { useNow } from "../../shared/usePolling";
 import AbortRunButton from "./AbortRunButton";
 import { GPU_INPUT_ID } from "./ComputeResourceChoice";
-import { RunDataTabs, statusIntent } from "./PreviousRuns";
+import { BatchSelector, RunDataTabs, statusIntent } from "./PreviousRuns";
 import { workflowFailureHint } from "../workflowFailureHints";
 import { PHASE_LABELS } from "../workflowPhases";
 
@@ -50,7 +50,7 @@ function StepsTable({ steps }) {
 }
 
 /** One run: phase stepper, steps with their Slurm jobs, results and, when it failed, what to do. */
-export default function WorkflowRunDetail({ id, isAdmin, onReuse, onCancelAnswered }) {
+export default function WorkflowRunDetail({ id, isAdmin, onReuse, onCancelAnswered, onOpenRun }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
   const full = useRef(false);
@@ -93,6 +93,8 @@ export default function WorkflowRunDetail({ id, isAdmin, onReuse, onCancelAnswer
         <a href={workflowSearchUrl(detail.workflow_id)} target="_blank" rel="noopener noreferrer"
           className="font-mono text-xs break-all">{detail.workflow_id}</a>
       </div>
+      {detail.batch && onOpenRun && <div><BatchSelector batch={detail.batch} selectedId={detail.workflow_id} onSelect={onOpenRun}
+        parentStatus={detail.batch.role === "parent" ? detail.status : detail.parent_run?.status} /></div>}
       <div className="text-sm bp5-text-muted">
         Started {startedLabel(detail.started)} · {durationLabel(detail.started, detail.ended || now) || "duration unavailable"}
         {usesGpu !== undefined && ` · ${usesGpu ? "GPU" : "CPU"}`}

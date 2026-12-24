@@ -451,8 +451,6 @@ def _batch_failure(tracker, parent, tasks):
         recorded = '\n'.join(filter(None, [getattr(_final_event(tracker, child), 'error_message', None),
                                            *(step['error'] for step in steps)]))
         reasons.add(_failure_reason(recorded))
-        if len(phases) > 1 and len(reasons) > 1:
-            break
     return (phases.pop() if len(phases) == 1 else None), (reasons.pop() if len(reasons) == 1 else None)
 
 

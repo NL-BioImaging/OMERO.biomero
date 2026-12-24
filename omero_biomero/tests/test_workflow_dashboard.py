@@ -333,7 +333,7 @@ class WorkflowDetailTests(SimpleTestCase):
         _, data = self.detail(self.record_batched_parent(run_status, batch_status, **visibility), session())
         return data["steps"][0]["status"], data["failed_phase"]
 
-    def record_failed_batches(self, *children, launchers=True):
+    def record_failed_batches(self, *children, launchers=True, parent_error="Batch failed."):
         """A failed batched parent over batches given as (failing task name or None, batch status, error, group)."""
         parent = WorkflowRun("Slurm Workflow (Batched)", "", 1, 2)
         links = []
@@ -361,7 +361,7 @@ class WorkflowDetailTests(SimpleTestCase):
             parent.add_task(task.id)
             task.fail_task("Batch failed.")
             tasks.append(task)
-        parent.fail_workflow("Batch failed.")
+        parent.fail_workflow(parent_error)
         self.writer.save(parent, *tasks)
         self.insert(history.WorkflowProgressView, workflow_id=parent.id, user=1, group=2, status="FAILED",
                     name=parent.name, main_task_name="batch", start_time=datetime.datetime(2026, 12, 2, 10))
@@ -412,6 +412,9 @@ class WorkflowDetailTests(SimpleTestCase):
         phase, reason, error = self.failed_parent(batch, batch)
         self.assertEqual((phase, reason), ("RUNNING", "cluster_refused"))
         self.assertEqual(error, "Batch failed.")
+        # The parent's own match wins over the reason its batches share.
+        own = "No image results found to import and no other output was requested"
+        self.assertEqual(self.failed_parent(batch, batch, parent_error=own)[1:], ("no_image_results", own))
         other = ("segment", "FAILED", "analysis failed", 2)
         self.assertEqual(self.failed_parent(batch, other)[:2], ("RUNNING", None))
 

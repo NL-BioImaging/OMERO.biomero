@@ -91,10 +91,13 @@ def _outcome_notes(text):
     return list(dict.fromkeys(note for pattern in OUTCOME_NOTE_PATTERNS for note in pattern.findall(text or '')))
 
 
-def _apply_recorded_text_policy(config, conn):
-    """Derive the reason code and notes for every viewer, then drop the recorded text for non-administrators."""
+def _apply_recorded_text_policy(config, conn, batch_reason=None):
+    """Derive the reason code and notes for every viewer, then drop the recorded text for non-administrators.
+
+    A batched parent that matches nothing itself gets the reason its failed batches share (a code, never their text).
+    """
     recorded = '\n'.join(filter(None, [config['error'], *(step['error'] for step in config['steps'])]))
-    config['failure_reason'] = _failure_reason(recorded)
+    config['failure_reason'] = _failure_reason(recorded) or batch_reason
     config['notes'] = _outcome_notes(config['error'])
     if not conn.isAdmin():
         config['error'] = None
@@ -431,6 +434,26 @@ def _batch_children(tracker, parent, tasks):
             for uid, index in sorted(links, key=lambda link: link[1]) if uid in visible]
 
 
+def _batch_failure(tracker, parent, tasks):
+    """(failed phase, reason code) the visible failed batches of a failed batched parent agree on, else None.
+
+    The parent's own failed steps are only its per-batch launcher tasks; the real phase and reason are the batches'.
+    """
+    links = _batch_links(tasks)
+    visible = _visible_batch_statuses(tracker, parent, links)
+    phases, reasons = set(), set()
+    for uid, _ in links:
+        if visible.get(uid) != wfs.FAILED:
+            continue
+        child = tracker.repository.get(uid)
+        steps = _steps(tracker, child, [tracker.repository.get(i) for i in child.tasks], wfs.FAILED)
+        phases.add(_phase_summary(wfs.FAILED, steps)['failed_phase'])
+        recorded = '\n'.join(filter(None, [getattr(_final_event(tracker, child), 'error_message', None),
+                                           *(step['error'] for step in steps)]))
+        reasons.add(_failure_reason(recorded))
+    return (phases.pop() if len(phases) == 1 else None), (reasons.pop() if len(reasons) == 1 else None)
+
+
 def _batch_context(tracker, run, tasks, config, conn):
     """Resolve explicit child IDs; a candidate's name alone proves nothing."""
     parent_launcher = next((t for t in tasks if t.task_name.endswith('SLURM_Run_Workflow_Batched.py')), None)
@@ -667,8 +690,11 @@ def workflow_history_detail(request, workflow_id, conn=None, **kwargs):
                 config['error'] = getattr(event, 'error_message', None)
             config['steps'] = _steps(tracker, run, tasks, config['status'])
             config.update(_phase_summary(config['status'], config['steps']))
+            batch_reason = None
+            if config['status'] == wfs.FAILED and _batch_links(tasks):
+                config['failed_phase'], batch_reason = _batch_failure(tracker, run, tasks)
             _close_steps(config['status'], config['steps'])
-            _apply_recorded_text_policy(config, conn)
+            _apply_recorded_text_policy(config, conn, batch_reason)
             if light:
                 # The status page refreshes a running run with this cheap answer: no OMERO lookups.
                 return JsonResponse({key: config[key] for key in (

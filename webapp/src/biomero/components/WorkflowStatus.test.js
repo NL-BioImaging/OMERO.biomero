@@ -404,6 +404,38 @@ describe("aborting a run", () => {
     expect(screen.getByRole("button", { name: "Reuse settings" })).toBeInTheDocument();
   });
 
+  describe("a failed batched run", () => {
+    const CHILD = "cccccccc-1111-2222-3333-444444444444";
+    const batch = { role: "parent", total: 2, children: [
+      { workflow_id: CHILD, index: 1, status: "FAILED" },
+      { workflow_id: "dddddddd-1111-2222-3333-444444444444", index: 2, status: "DONE" }] };
+    const open = async () => {
+      fetchWorkflowHistory.mockResolvedValue(page([run({ status: "FAILED" })]));
+      fetchWorkflowHistoryDetail.mockImplementation(async id => id === ID ?
+        detail({ status: "FAILED", phase: null, failed_phase: "RETRIEVING", batch }) :
+        detail({ workflow_id: id, status: "FAILED", phase: null, failed_phase: "RETRIEVING",
+          batch: { role: "child", parent_id: ID, index: 1, total: 2, children: batch.children }, parent_run: { status: "FAILED" } }));
+      render(<WorkflowStatus active isAdmin={false} onReuse={jest.fn()} />);
+      await settle();
+      userEvent.click(screen.getByRole("button", { name: /Details of run/ }));
+      await settle();
+    };
+
+    test("shows the shared phase hint and a batch list that opens a batch and the whole run again", async () => {
+      await open();
+      expect(screen.getByText(/could not be brought back into OMERO/)).toBeInTheDocument();
+      userEvent.click(screen.getByRole("button", { name: "Choose whole run or batch" }));
+      userEvent.click(screen.getByRole("menuitem", { name: /Batch 1/ }));
+      await settle();
+      expect(fetchWorkflowHistoryDetail.mock.calls.map(call => call[0])).toContain(CHILD);
+      expect(screen.getByRole("button", { name: "Choose whole run or batch" })).toHaveTextContent("Batch 1 of 2");
+      userEvent.click(screen.getByRole("button", { name: "Choose whole run or batch" }));
+      userEvent.click(screen.getByRole("menuitem", { name: /Whole run/ }));
+      await settle();
+      expect(fetchWorkflowHistoryDetail.mock.calls[fetchWorkflowHistoryDetail.mock.calls.length - 1][0]).toBe(ID);
+    });
+  });
+
   describe("outcome notes of a cancelled run", () => {
     // The server finds the allow-listed sentences in the recorded text and sends them as `notes`
     // (Python tests cover the matching); the page prints what it is sent, and never the recorded text.

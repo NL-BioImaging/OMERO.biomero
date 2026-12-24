@@ -333,6 +333,95 @@ class WorkflowDetailTests(SimpleTestCase):
         _, data = self.detail(self.record_batched_parent(run_status, batch_status, **visibility), session())
         return data["steps"][0]["status"], data["failed_phase"]
 
+    def record_failed_batches(self, *children, launchers=True, parent_error="Batch failed."):
+        """A failed batched parent over batches given as (failing task name or None, batch status, error, group)."""
+        parent = WorkflowRun("Slurm Workflow (Batched)", "", 1, 2)
+        links = []
+        for index, (failing, status, error, group) in enumerate(children):
+            child = WorkflowRun(f"Slurm Workflow (Batched) (batch {index + 1}/{len(children)})", "", 1, group)
+            saved = [child]
+            for name in ("SLURM_Run_Workflow.py", "segment", "SLURM_Get_Results.py"):
+                task = Task(child.id, name, "v1", [15], {})
+                child.add_task(task.id)
+                saved.append(task)
+                if name == failing:
+                    task.fail_task("Could not read the results folder")
+                    break
+                task.complete_task("ok")
+            if failing:
+                child.fail_workflow(error)
+            self.writer.save(*saved)
+            self.insert(history.WorkflowProgressView, workflow_id=child.id, user=1, group=group, status=status,
+                        name=child.name, main_task_name="segment", start_time=datetime.datetime(2026, 12, 2, 10))
+            links.append((child.id, index))
+        tasks = []
+        for child_id, index in links:
+            task = Task(parent.id, "SLURM_Run_Workflow.py", "2.10", [15], {
+                "child_workflow_id": str(child_id), "batch_index": index} if launchers else {})
+            parent.add_task(task.id)
+            task.fail_task("Batch failed.")
+            tasks.append(task)
+        parent.fail_workflow(parent_error)
+        self.writer.save(parent, *tasks)
+        self.insert(history.WorkflowProgressView, workflow_id=parent.id, user=1, group=2, status="FAILED",
+                    name=parent.name, main_task_name="batch", start_time=datetime.datetime(2026, 12, 2, 10))
+        return parent
+
+    def failed_parent(self, *children, **kwargs):
+        """(failed_phase, failure_reason, error) of the parent for a member and an administrator, light and full."""
+        parent = self.record_failed_batches(*children, **kwargs)
+        seen = {}
+        for light in ("", "?light=1"):
+            for admin in (False, True):
+                with patch.object(history, "_inputs", return_value=[]), patch.object(
+                        history, "_outputs", return_value=([], False)):
+                    response = unwrapped(history.workflow_history_detail)(
+                        RequestFactory().get("/" + light), parent.id, conn=session(admin=admin))
+                data = json.loads(response.content)
+                seen[(bool(light), admin)] = (data["failed_phase"], data["failure_reason"], data["error"])
+        members = {value[:2] for key, value in seen.items() if not key[1]}
+        everyone = {value[:2] for value in seen.values()}
+        self.assertEqual(members, everyone)
+        self.assertEqual(len(everyone), 1)
+        self.assertIsNone(seen[(False, False)][2])
+        return (*everyone.pop(), seen[(False, True)][2])
+
+    def test_a_failed_parent_shows_the_phase_all_its_failed_batches_stopped_in(self):
+        imp = ("SLURM_Get_Results.py", "FAILED", "import failed", 2)
+        run = ("segment", "FAILED", "analysis failed", 2)
+        self.assertEqual(self.failed_parent(imp, imp)[:2], ("RETRIEVING", None))
+        self.assertEqual(self.failed_parent(run, run)[:2], ("RUNNING", None))
+
+    def test_batches_that_are_not_failed_do_not_count(self):
+        imp = ("SLURM_Get_Results.py", "FAILED", "import failed", 2)
+        done = (None, "DONE", None, 2)
+        self.assertEqual(self.failed_parent(done, imp)[:2], ("RETRIEVING", None))
+
+    def test_a_failed_parent_with_mixed_batch_phases_gets_the_generic_hint(self):
+        imp = ("SLURM_Get_Results.py", "FAILED", "import failed", 2)
+        run = ("segment", "FAILED", "analysis failed", 2)
+        self.assertEqual(self.failed_parent(imp, run)[:2], (None, None))
+
+    def test_a_batch_in_another_group_is_not_read(self):
+        imp = ("SLURM_Get_Results.py", "FAILED", "import failed", 3)
+        self.assertEqual(self.failed_parent(imp)[:2], (None, None))
+
+    def test_a_failed_parent_gets_the_reason_its_batches_share_without_their_text(self):
+        refused = "The cluster refused the job. Ask your administrator to check the workflow's resource settings."
+        batch = ("segment", "FAILED", refused, 2)
+        phase, reason, error = self.failed_parent(batch, batch)
+        self.assertEqual((phase, reason), ("RUNNING", "cluster_refused"))
+        self.assertEqual(error, "Batch failed.")
+        # The parent's own match wins over the reason its batches share.
+        own = "No image results found to import and no other output was requested"
+        self.assertEqual(self.failed_parent(batch, batch, parent_error=own)[1:], ("no_image_results", own))
+        other = ("segment", "FAILED", "analysis failed", 2)
+        self.assertEqual(self.failed_parent(batch, other)[:2], ("RUNNING", None))
+
+    def test_a_failed_parent_without_batch_links_keeps_its_own_phase(self):
+        imp = ("SLURM_Get_Results.py", "FAILED", "import failed", 2)
+        self.assertEqual(self.failed_parent(imp, launchers=False)[:2], ("RUNNING", None))
+
     def test_a_batch_step_shows_cancelled_when_its_batch_workflow_is_cancelled(self):
         self.assertEqual(self.batch_step("CANCELLED", "CANCELLED"), ("CANCELLED", "RUNNING"))
 

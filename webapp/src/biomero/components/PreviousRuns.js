@@ -24,7 +24,7 @@ export function batchListLabel(name) {
   return child ? `Batch ${child[1]}/${child[2]}` : name?.endsWith("(Batched)") ? "Whole run" : null;
 }
 
-function BatchSelector({ batch, selectedId, onSelect, parentStatus }) {
+export function BatchSelector({ batch, selectedId, onSelect, parentStatus }) {
   const [open, setOpen] = useState(false);
   const children = batch.children || [];
   const select = id => { setOpen(false); onSelect(id); };

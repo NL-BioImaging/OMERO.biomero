@@ -112,7 +112,7 @@ export default function WorkflowStatus({ active, isAdmin, onReuse }) {
       </div>
       <Drawer isOpen={Boolean(openId)} onClose={() => setOpenId(null)} title="Run details" size="min(760px, 95%)" style={DRAWER_STYLE}>
         {openId && <WorkflowRunDetail key={openId} id={openId} isAdmin={isAdmin} onReuse={id => { setOpenId(null); onReuse(id); }}
-          onCancelAnswered={outcome => answered(openId, outcome)} />}
+          onCancelAnswered={outcome => answered(openId, outcome)} onOpenRun={setOpenId} />}
       </Drawer>
     </div>
   );
